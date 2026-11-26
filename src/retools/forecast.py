@@ -16,10 +16,14 @@
   «bl» — Баклей–Леверетт (dynamics): пришедшая вода (VRR от отобранного
   пластового объёма) движется фронтом; до прорыва срез отдаёт начальную
   обводнённость, после — насыщенность у забоя по Велджу. При заданном ВНК
-  вода поднимается снизу через столб «ВНК — ствол» с гравитацией (конус), при
-  ГНК и газовой шапке (m > 0) газ опускается сверху — доля (1 − VRR)·m/(1 + m)
-  отбора, у забоя растут Sg и ГФ; без контактов — фронт с латерали по
-  дренируемому объёму среза;
+  вода поднимается снизу через столб «ВНК — ствол» с гравитацией — плоским
+  фронтом во всю ширину дренирования (в интерфейсе — «конус»; локальная форма
+  конуса под стволом не считается, критический дебит Дитца — только
+  диагностика), при ГНК и газовой шапке (m > 0) газ опускается сверху — доля
+  (1 − VRR)·m/(1 + m) отбора, у забоя растут Sg и ГФ; без контактов — фронт с
+  латерали по дренируемому объёму среза. Отметки контактов и барьера — в
+  соглашении столбцов АО выгрузки: глубина (положительные) или TVDSS
+  (отрицательные);
 - дренируемый объём ствола — «стадион» вокруг фильтров: площадь 2·R·L + π·R²
   (R — радиус контура зоны, L — длина фильтров), делится между срезами
   пропорционально длине; мощность — h эфф зоны, пористость — Кп среза.
@@ -31,9 +35,13 @@
 перетоком участвует в матбалансе и обводняет изолированные срезы так же, как
 вскрытые.
 
-Ограничения работы: минимальный дебит нефти и предельная обводнённость —
-после их достижения скважина останавливается. Коэффициент эксплуатации
-уменьшает число рабочих суток в месяце.
+Рзаб на период прогноза — постоянное (defaults.p_wf) или снижается вслед за
+Рпл с сохранением начальной депрессии, но не ниже p_wf_min (механизированный
+подъём). Ограничения работы: минимальный дебит нефти, предельная обводнённость
+и пренебрежимо малый дебит при исчерпанной депрессии (Q_NEGLIGIBLE от
+начального) — после их достижения скважина останавливается, причина — в
+Forecast.stop_reason. Коэффициент эксплуатации уменьшает число рабочих суток
+в месяце.
 
 Прогноз хранит помесячные потенциалы всех работающих срезов (вскрытых и
 изолированных) и долю, которую срез отдал бы закрытым, — по ним подбор на
@@ -52,9 +60,10 @@ from .interp import Curve
 from .object_builder import mbe_table
 from .dynamics import (DARCY, bl_table, crossflow_eps, dietz_critical_rate, gas_oil_kr, gravity_number,
                        water_oil_kr)
-from .rigis import compute
+from .rigis import ao_sign, compute
 
 DAYS_IN_MONTH = 30.4
+Q_NEGLIGIBLE = 1e-4   # Qн ниже 0,01 % начального — пренебрежимо мал (депрессия исчерпана)
 BW = 1.0              # объёмный коэффициент воды в отборе пластового объёма
 RHO_AIR = 1.205       # кг/м³ при стандартных условиях
 
@@ -74,6 +83,7 @@ class ForecastMonth:
     q_liq_leak: float = 0.0   # из изолированных зон, м³/сут
     leak: float = 0.0         # доля потенциала, проходящая через пакеры
     days: float = 0.0         # рабочих суток в месяце
+    p_wf: float = 0.0         # Рзаб месяца, атм (минимальное по стволам)
 
 
 @dataclass
@@ -143,20 +153,28 @@ def forecast(cases, obj: FieldObject, pallets: JdSectionPallets, comps, l_total:
              zones=None, leak: float = 0.0, leak_growth: float = 0.0, extra_voidage: float = 0.0,
              displacement: str = "piston", owc_tvd: float | None = None, goc_tvd: float | None = None,
              crossflow: bool = False, trans_mult: float = 1.0, bottom_share: float | None = None,
-             barrier: dict | None = None) -> Forecast:
+             barrier: dict | None = None, p_wf_min: float | None = None) -> Forecast:
     """Помесячный прогноз для компоновки (cases — стволы, comps — Completion по стволам).
 
     leak — доля потенциала изолированных срезов, приходящая в фильтры через пакеры
     (0 — пакеры герметичны); leak_growth — её прирост за год.
     extra_voidage — служебное: добавочный отбор без добычи, м³/сут нефтяного
     эквивалента (подбор lifetime так оценивает цену падения давления).
-    displacement — «piston» (упрощённое) или «bl» (Баклей–Леверетт, конусы от
-    owc_tvd / goc_tvd — абс. отметки, м); crossflow — перетоки по пласту вдоль
-    ствола (trans_mult — множитель проводимости).
+    displacement — «piston» (упрощённое) или «bl» (Баклей–Леверетт, подошвенная вода
+    от owc_tvd и газ шапки от goc_tvd); crossflow — перетоки по пласту вдоль ствола
+    (trans_mult — множитель проводимости).
+    owc_tvd / goc_tvd — абс. отметки, м, в соглашении столбцов АО выгрузки (глубина
+    положительная или TVDSS отрицательная); barrier — прослой под (над) стволом:
+    {"top_tvd", "thickness", "perm"} (АО, м, мД; perm = 0 — непроницаемый).
     bottom_share — доля компенсации, приходящая подошвенной водой снизу от ВНК
     (остальное — сбоку: законтурная вода, ППД); None — 1 при заданном ВНК, иначе 0.
-    barrier — прослой под (над) стволом: {"top_tvd", "thickness", "perm"} (АО, м, мД;
-    perm = 0 — непроницаемый).
+    q_min — минимальный Qн, т/сут; wc_max — предельная обводнённость, %.
+    p_wf_min — Рзаб можно снижать вслед за Рпл (механизированный подъём), атм: депрессия
+    остаётся начальной, пока Рзаб не дойдёт до p_wf_min; None — Рзаб постоянное.
+
+    Прогноз останавливается, когда Qн падает ниже q_min или становится пренебрежимо
+    малым (меньше Q_NEGLIGIBLE от начального — депрессия исчерпана), либо при
+    обводнённости выше wc_max.
     """
     if not isinstance(cases, (list, tuple)):
         cases, comps = [cases], [comps]
@@ -198,10 +216,16 @@ def forecast(cases, obj: FieldObject, pallets: JdSectionPallets, comps, l_total:
     by_lat = {li: [x for x in st if x.li == li] for li in range(len(cases))}
     out, cum_o, cum_l, stop, p_ref = [], 0.0, 0.0, "горизонт прогноза", p_ref0
     days = DAYS_IN_MONTH * k_oper
+    p_wf0 = [c.defaults.p_wf for c in cases]     # целевое Рзаб по стволам
+    q_first = 0.0                                # Qн первого месяца — от него порог «пренебрежимо мал»
     ctx = dict(prm=prm, cfg=cfg, info=info, owc_tvd=owc_tvd, goc_tvd=goc_tvd, vrr=vrr, m_cap=m_cap, rho_w=rho_w,
-               bottom_share=min(max(bottom_share, 0.0), 1.0), barrier=barrier)
+               bottom_share=min(max(bottom_share, 0.0), 1.0), barrier=barrier, sign=[ao_sign(c.slices) for c in cases])
     for m in range(1, months + 1):
         p_ratio = p_ref / p_ref0
+        # Рзаб месяца: постоянное (p_wf_min = None) или вслед за Рпл — депрессия остаётся
+        # начальной, пока Рзаб не дойдёт до p_wf_min
+        drop = p_ref0 - p_ref
+        p_wf_m = [p_w if p_wf_min is None else min(p_w, max(p_w - drop, p_wf_min)) for p_w in p_wf0]
         eps = leak_at(m, leak, leak_growth)
         q_o = q_l = q_o_leak = q_l_leak = 0.0
         pot = {}
@@ -216,7 +240,9 @@ def forecast(cases, obj: FieldObject, pallets: JdSectionPallets, comps, l_total:
                 p_over[x.k] = x.p0 * p_ratio
                 sg_over[x.k] = x.sg
                 slices[x.k] = replace(slices[x.k], sw=x.sw, so=max(0.0, 1 - x.sw))
-            res = compute(replace(c, slices=slices), obj, pallets, z, l_total=l_tot, p_res_override=p_over,
+            case_m = (replace(c, slices=slices) if p_wf_min is None
+                      else replace(c, slices=slices, defaults=replace(c.defaults, p_wf=p_wf_m[li])))
+            res = compute(case_m, obj, pallets, z, l_total=l_tot, p_res_override=p_over,
                           sg_override=sg_over if bl else None)
             if crossflow:
                 om = [False] * len(c.slices)
@@ -238,15 +264,26 @@ def forecast(cases, obj: FieldObject, pallets: JdSectionPallets, comps, l_total:
                     q_l_leak += mult * ql
         wc = 0.0 if q_l <= 0 else max(0.0, 100 - q_o / rho / q_l * 100)
         sw_avg = sum(x.sw * x.pv for x in opened) / sum(w)
-        if q_o <= 0 or q_o < q_min or wc > wc_max:
-            stop = ("дебит нефти ниже минимального" if q_o < q_min or q_o <= 0 else "обводнённость выше предельной")
+        p_wf_now = min(p_wf_m[li] for li in by_lat if by_lat[li])
+        if q_o <= 0 or q_o < max(q_min, Q_NEGLIGIBLE * q_first) or wc > wc_max:
+            if q_o > 0 and q_o >= q_min and wc <= wc_max:
+                # сработал только порог «пренебрежимо мал»: дебит асимптотически ползёт к нулю
+                # при исчерпанной депрессии (Рзаб постоянное, Рпл опустился до него)
+                share = f"{Q_NEGLIGIBLE * 100:g} %".replace(".", ",")
+                stop = (f"дебит нефти пренебрежимо мал: Рпл ({p_ref:.1f} атм) опустился до Рзаб "
+                        f"({p_wf_now:.1f} атм)" if p_ref <= p_wf_now
+                        else f"дебит нефти пренебрежимо мал — меньше {share} начального")
+            else:
+                stop = ("дебит нефти ниже минимального" if q_o < q_min or q_o <= 0 else "обводнённость выше предельной")
             out.append(ForecastMonth(m, p_ref, 0.0, 0.0, wc, cum_o / 1000, cum_l / 1000, sw_avg, working=False,
-                                     leak=eps))
+                                     leak=eps, p_wf=p_wf_now))
             break
+        if m == 1:
+            q_first = q_o
         cum_o += q_o * days
         cum_l += q_l * days
         out.append(ForecastMonth(m, p_ref, q_o, q_l, wc, cum_o / 1000, cum_l / 1000, sw_avg, True,
-                                 q_o_leak, q_l_leak, eps, days))
+                                 q_o_leak, q_l_leak, eps, days, p_wf_now))
         # обновление состояния
         for x in st:
             key = (x.li, x.k)
@@ -268,13 +305,16 @@ def forecast(cases, obj: FieldObject, pallets: JdSectionPallets, comps, l_total:
     return Forecast(out, total_oip * rho / 1000, stop, rho, slice_q, {(x.li, x.k) for x in opened}, info)
 
 
-def _barrier_between(barrier, upper: float, lower: float):
-    """Барьер (кровля, толщина, проницаемость) целиком между отметками upper < lower или None."""
+def _barrier_between(barrier, upper: float, lower: float, sign: int = 1):
+    """Барьер (кровля, толщина, проницаемость) целиком между отметками upper < lower или None.
+
+    upper, lower — по оси «вниз — больше»; кровля барьера — АО в соглашении выгрузки (sign)."""
     if not barrier:
         return None
     top, thick = barrier.get("top_tvd"), barrier.get("thickness", 0.0) or 0.0
     if top is None or thick <= 0:
         return None
+    top = sign * top
     return barrier if (upper <= top and top + thick <= lower) else None
 
 
@@ -288,12 +328,20 @@ def _bl_step(x: _St, m: int, c, r, void: float, days: float, ctx: dict) -> None:
     самого столба: прослой тонкий), остальное обходит барьер и приходит сбоку. Насыщенность у
     забоя — по фронту, пришедшему раньше. Газ шапки — сверху от ГНК (через барьер,
     если он между ГНК и срезом, — тоже ограниченно).
+
+    «Конус» здесь — одномерный фронт во всю ширину дренирования с гравитацией
+    (Ng); форма локального конуса под стволом не считается, критический дебит
+    Дитца (q_crit_w) — только диагностика и на шаг не влияет.
     """
     s = c.slices[x.k]
     pt = r.pvt
     prm, cfg, info = ctx["prm"], ctx["cfg"], ctx["info"]
     owc_tvd, goc_tvd = ctx["owc_tvd"], ctx["goc_tvd"]
-    mid = (s.top_tvd + s.bottom_tvd) / 2 if s.bottom_tvd > 0 else 0.0
+    sign = ctx["sign"][x.li]                         # ось АО выгрузки: +1 — глубина, −1 — TVDSS
+    mid = (s.top_tvd + s.bottom_tvd) / 2 if s.bottom_tvd else 0.0
+    z_mid = sign * mid                               # ось «вниз — больше»
+    z_owc = 0.0 if owc_tvd is None else sign * owc_tvd
+    z_goc = 0.0 if goc_tvd is None else sign * goc_tvd
     area_v = s.h * 2 * max(r.r_contour, 1e-6)
     k_v = s.perm * c.defaults.kv_kh
     rho_o = (cfg["gamma_oil"] * 1000 + pt["rs"] * RHO_AIR * cfg["gamma_gas"]) / pt["bo"]
@@ -301,9 +349,9 @@ def _bl_step(x: _St, m: int, c, r, void: float, days: float, ctx: dict) -> None:
     krw, kro = water_oil_kr(prm, r.kvo, r.kvcr, r.kno)
     # вода: снизу и сбоку
     d_w = ctx["vrr"] * void
-    vertical = owc_tvd is not None and 0 < mid < owc_tvd and ctx["bottom_share"] > 0
-    column = (owc_tvd - mid) if vertical else 0.0
-    bar = _barrier_between(ctx["barrier"], mid, owc_tvd) if vertical else None
+    vertical = owc_tvd is not None and 0 < z_mid < z_owc and ctx["bottom_share"] > 0
+    column = (z_owc - z_mid) if vertical else 0.0
+    bar = _barrier_between(ctx["barrier"], z_mid, z_owc, sign) if vertical else None
     d_v = d_w * ctx["bottom_share"] if vertical else 0.0
     if bar is not None:
         q_max = DARCY * (bar.get("perm", 0.0) or 0.0) * area_v * max(r.dp, 0.0) / (pt["mu_w"] * bar["thickness"])
@@ -319,7 +367,7 @@ def _bl_step(x: _St, m: int, c, r, void: float, days: float, ctx: dict) -> None:
         info[key] = {"vertical": vertical, "pv_w": area_v * column * s.phi if vertical else x.pv,
                      "flux_w": d_v / days, "q_crit_w": q_crit, "d_owc": column if vertical else None,
                      "mid_tvd": mid, "barrier": bar is not None,
-                     "d_goc": (mid - goc_tvd) if (goc_tvd is not None and mid > goc_tvd) else None,
+                     "d_goc": (z_mid - z_goc) if (goc_tvd is not None and z_mid > z_goc) else None,
                      "front_w": [], "front_h": [], "front_g": [], "src_w": None}
     d = info[key]
     front_v = d["front_w"][-1] if d["front_w"] else 0.0
@@ -351,12 +399,12 @@ def _bl_step(x: _St, m: int, c, r, void: float, days: float, ctx: dict) -> None:
     # газ шапки
     front_g = d["front_g"][-1] if d["front_g"] else 0.0
     m_cap = ctx["m_cap"]
-    if goc_tvd is None or m_cap <= 0 or not mid > goc_tvd:
+    if goc_tvd is None or m_cap <= 0 or not z_mid > z_goc:
         d["front_g"].append(front_g)
         return
     d_g = (1 - ctx["vrr"]) * void * m_cap / (1 + m_cap)
-    col_g = mid - goc_tvd
-    bar_g = _barrier_between(ctx["barrier"], goc_tvd, mid)
+    col_g = z_mid - z_goc
+    bar_g = _barrier_between(ctx["barrier"], z_goc, z_mid, sign)
     if bar_g is not None:
         q_max = DARCY * (bar_g.get("perm", 0.0) or 0.0) * area_v * max(r.dp, 0.0) / (pt["mu_g"] * bar_g["thickness"])
         d_g = min(d_g, q_max * days)

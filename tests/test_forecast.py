@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from retools.completion import plan
-from retools.forecast import DAYS_IN_MONTH, forecast
+from retools.forecast import DAYS_IN_MONTH, Q_NEGLIGIBLE, forecast
 from retools.rigis_io import load_project
 from retools.resources import data_dir, data_path
 
@@ -105,3 +105,55 @@ def test_water_withdrawal_lowers_pressure(setup):
     b = forecast(case, obj, pal, comp, comp.l_total, months=12, vrr=0.0, extra_voidage=200.0)
     assert b.months[-1].p_res < a.months[-1].p_res
     assert len(a.slice_q) == sum(1 for r in comp.slices if r.used)
+
+
+def test_stops_when_drawdown_is_exhausted(setup):
+    """Без минимума дебита прогноз шёл все месяцы со «рабочими» строками и Qн, асимптотически
+    ползущим к нулю (4210H: 15-й год — 0,05 т/сут при Рпл ниже постоянного Рзаб).
+    Теперь останавливается, как только Qн пренебрежимо мал, — с причиной."""
+    case, obj, pal, comp = setup
+    f = forecast(case, obj, pal, comp, comp.l_total, months=240, vrr=0.8, displacement="bl", owc_tvd=1625.0)
+    work = [m for m in f.months if m.working]
+    assert len(f.months) < 240 and not f.months[-1].working
+    assert all(m.q_oil >= Q_NEGLIGIBLE * work[0].q_oil for m in work)
+    assert "пренебрежимо мал" in f.stop_reason and "Рзаб" in f.stop_reason
+    assert f.months[-1].p_res <= work[-1].p_wf and work[-1].q_oil < 0.2
+    assert f.cum_oil == pytest.approx(sum(m.q_oil * m.days for m in work) / 1000, rel=1e-9)
+
+
+def test_minimum_rate_still_stops_as_before(setup):
+    """С минимумом дебита (настройка интерфейса по умолчанию) остановка и её причина прежние,
+    числа прогноза не меняются: 4210H, компенсация 0,8, 5 лет, мин. Qн 5 — 229,4 тыс. т (поршень)."""
+    case, obj, pal, comp = setup
+    f = forecast(case, obj, pal, comp, comp.l_total, months=240, vrr=0.8, k_oper=0.95, q_min=5.0)
+    assert f.stop_reason == "дебит нефти ниже минимального"
+    assert all(m.q_oil >= 5 for m in f.months if m.working)
+    g = forecast(case, obj, pal, comp, comp.l_total, months=60, vrr=0.8, k_oper=0.95, q_min=5.0)
+    assert len(g.months) == 60 and g.cum_oil == pytest.approx(229.4, abs=0.1)
+
+
+def test_fixed_bottomhole_pressure_is_the_default(setup):
+    """Без p_wf_min Рзаб постоянно весь прогноз — дебит падает вместе с пластовым давлением."""
+    case, obj, pal, comp = setup
+    f = forecast(case, obj, pal, comp, comp.l_total, months=24, vrr=0.0)
+    assert {m.p_wf for m in f.months} == {case.defaults.p_wf}
+    assert f.months[-1].p_res < f.months[0].p_res and f.months[-1].q_oil < f.months[0].q_oil
+
+
+def test_lowering_bottomhole_pressure_keeps_drawdown_down_to_limit(setup):
+    """p_wf_min: Рзаб идёт вниз вслед за Рпл, депрессия остаётся начальной; дойдя до предела — стоит на нём."""
+    case, obj, pal, comp = setup
+    pw0 = case.defaults.p_wf
+    fixed = forecast(case, obj, pal, comp, comp.l_total, months=60, vrr=0.0)
+    deep = forecast(case, obj, pal, comp, comp.l_total, months=60, vrr=0.0, p_wf_min=30.0)
+    dp0 = deep.months[0].p_res - pw0
+    assert deep.months[0].p_wf == pw0
+    above = [m for m in deep.months if m.p_wf > 30.0 + 1e-9]
+    assert all((m.p_res - m.p_wf) == pytest.approx(dp0, abs=1e-6) for m in above)
+    assert 0 < len(above) < len(deep.months)                      # дошли до предела
+    assert all(m.p_wf == pytest.approx(30.0) for m in deep.months[len(above):])
+    assert all(b.p_wf <= a.p_wf + 1e-9 for a, b in zip(deep.months, deep.months[1:]))
+    assert deep.cum_oil > fixed.cum_oil and deep.months[-1].p_res < fixed.months[-1].p_res
+    # предел выше целевого Рзаб — Рзаб не поднимается, остаётся постоянным
+    same = forecast(case, obj, pal, comp, comp.l_total, months=12, vrr=0.0, p_wf_min=pw0 + 50.0)
+    assert {m.p_wf for m in same.months} == {pw0}

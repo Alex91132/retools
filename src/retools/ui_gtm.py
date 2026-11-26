@@ -191,6 +191,11 @@ def render():
     cj_book = c2.checkbox("CJ как в книге для строк 8+ (НПЗ с приростом от ППД)", value=False,
                           help="В строках 8 и ниже листа «Рейтинг ГТМ» НПЗ вытеснения включает прирост от ППД, "
                                "который расчёт добычи прибавляет ещё раз. По умолчанию — формула строки 7.")
+    stadium = c2.checkbox("Площадь дренирования — «стадион» 2·R·L + π·R²", value=False,
+                          help="По умолчанию — как в книге: у ГС, МЗС и трещин «вдоль» полоса 2·Rконт·L входит "
+                               "дважды, у трещин «поперёк» ширина полосы Rконт + Xf — НГЗ завышены (в примере на "
+                               "17–57 %, у ННС не меняются). Галочка считает «стадион» 2·R·L + π·R²; у трещин "
+                               "«поперёк» ширина — max(Rконт, Xf).")
     if rebuild:
         key = ("rebuilt", tuple(sorted(objs)))
         if state.get("gtm_objs_key") != key:
@@ -208,10 +213,11 @@ def render():
     if missing:
         st.error("Нет листа объекта: " + ", ".join(map(str, missing)))
         return
-    key = (repr(rows_in), rebuild, cj_book)
+    key = (repr(rows_in), rebuild, cj_book, stadium)
     if st.button("Рассчитать", type="primary") or state.get("gtm_key") != key:
         bar = st.progress(0.0, text="Рейтинг…")
-        rating = [rating_row(r, objs[r["G"]], cj_with_ci=cj_book and i > 0) for i, r in enumerate(rows_in)]
+        rating = [rating_row(r, objs[r["G"]], cj_with_ci=cj_book and i > 0,
+                             drainage_area="stadium" if stadium else "book") for i, r in enumerate(rows_in)]
 
         def prog(i, total, row):
             bar.progress(min(i / max(total, 1), 1.0), text=f"Скважина {min(i + 1, total)} из {total}, "

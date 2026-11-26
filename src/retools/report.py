@@ -86,13 +86,14 @@ def well_xlsx(cases, wc, curve: list | None = None, title: str = "", forecasts: 
 
     if forecasts:
         ws = wb.create_sheet("Прогноз")
-        header(ws, ["Вариант", "Месяц", "Рпл, атм", "Qн, т/сут", "Qж, м³/сут", "Обв., %", "Накоплено нефти, тыс. т",
-                    "Накоплено жидкости, тыс. м³", "Sw средн.", "Переток Qж, м³/сут", "Доля перетока", "В работе"])
+        header(ws, ["Вариант", "Месяц", "Рпл, атм", "Рзаб, атм", "Qн, т/сут", "Qж, м³/сут", "Обв., %",
+                    "Накоплено нефти, тыс. т", "Накоплено жидкости, тыс. м³", "Sw средн.", "Переток Qж, м³/сут",
+                    "Доля перетока", "В работе"])
         for name, f in forecasts.items():
             for m in f.months:
-                ws.append([name, m.month, round(m.p_res, 2), round(m.q_oil, 2), round(m.q_liq, 2), round(m.water_cut, 1),
-                           round(m.cum_oil, 3), round(m.cum_liq, 3), round(m.sw, 4), round(m.q_liq_leak, 2),
-                           round(m.leak, 4), "да" if m.working else "нет"])
+                ws.append([name, m.month, round(m.p_res, 2), round(m.p_wf, 2), round(m.q_oil, 2), round(m.q_liq, 2),
+                           round(m.water_cut, 1), round(m.cum_oil, 3), round(m.cum_liq, 3), round(m.sw, 4),
+                           round(m.q_liq_leak, 2), round(m.leak, 4), "да" if m.working else "нет"])
 
     if economics:
         ws = wb.create_sheet("Экономика")

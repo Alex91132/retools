@@ -30,7 +30,8 @@ from .object_builder import (build_jd_pallets, build_object, jd_settings_from_ob
                              mbe_table, p_init_warnings)
 from . import ui_theme
 from .report import well_xlsx
-from .rigis import CompletionRules, Defaults, IntervalParams, Regressions, RigisCase, compute, read_case_from_book
+from .rigis import (CompletionRules, Defaults, IntervalParams, Regressions, RigisCase, ao_sign, compute,
+                    contact_warnings, read_case_from_book)
 from .rigis_io import (case_from_dict, case_to_dict, load_project, project_bytes,
                        read_rigis_table, save_project)
 
@@ -258,27 +259,31 @@ def _settings(case: RigisCase) -> RigisCase:
         filter_cost = a.number_input("Мин. прирост Qн на фильтр, т/сут", 0.0, 500.0, 0.0, 1.0,
                                      help="Фильтр ставится, только если добавляет больше; 0 — как в книге")
         st.session_state["filter_cost"] = filter_cost
-        st.markdown("**Контакты** (абс. отметка, м; 0 — не учитывать)")
+        ao_sign_ = ao_sign(case.slices)
+        st.markdown("**Контакты** (абс. отметка, м; 0 — не учитывать; знак — как у столбцов АО выгрузки: "
+                    + ("отрицательные, TVDSS)" if ao_sign_ < 0 else "положительные, глубина)"))
         g1, g2, g3, g4 = st.columns(4)
-        goc = g1.number_input("ГНК, АО", 0.0, 10000.0, 0.0, 1.0)
+        goc = g1.number_input("ГНК, АО", -10000.0, 10000.0, 0.0, 1.0)
         goc_off = g2.number_input("Отступ от ГНК, м", 0.0, 100.0, 0.0, 0.5)
-        owc = g3.number_input("ВНК, АО", 0.0, 10000.0, 0.0, 1.0)
+        owc = g3.number_input("ВНК, АО", -10000.0, 10000.0, 0.0, 1.0)
         owc_off = g4.number_input("Отступ от ВНК, м", 0.0, 100.0, 0.0, 0.5)
         st.session_state["contacts"] = dict(goc_tvd=goc or None, goc_offset=goc_off, owc_tvd=owc or None,
                                             owc_offset=owc_off)
         use_bar = st.checkbox("Барьер под стволом (прослой)", value=False,
                               help="Непроницаемый или плотный прослой (глина, плотняк) между стволом и ВНК/ГНК "
-                                   "останавливает конус: вода снизу (газ сверху) проходит через него не больше "
+                                   "преграждает путь подошвенной воде и газу шапки: вода снизу (газ сверху) "
+                                   "проходит через него не больше "
                                    "Дарси-потока при депрессии среза, остальная вода обходит "
                                    "барьер и приходит сбоку. Отметки — абсолютные, как у ВНК.")
         if use_bar:
             b1, b2, b3 = st.columns(3)
-            b_top = b1.number_input("Кровля барьера, АО", 0.0, 10000.0, float(owc - 1.5 if owc else (goc + 0.5 if goc else 0.0)),
+            b_top = b1.number_input("Кровля барьера, АО", -10000.0, 10000.0,
+                                    float(owc - ao_sign_ * 1.5 if owc else (goc + ao_sign_ * 0.5 if goc else 0.0)),
                                     0.5, help="Барьер должен лежать целиком между стволом и ВНК (или между ГНК и стволом)")
             b_th = b2.number_input("Толщина, м", 0.1, 100.0, 1.0, 0.5)
             b_k = b3.number_input("Проницаемость, мД", 0.0, 1000.0, 0.0, 0.001, format="%.4f",
                                   help="0 — непроницаемый")
-            st.session_state["barrier"] = dict(top_tvd=b_top, thickness=b_th, perm=b_k) if b_top > 0 else None
+            st.session_state["barrier"] = dict(top_tvd=b_top, thickness=b_th, perm=b_k) if b_top else None
         else:
             st.session_state["barrier"] = None
         st.session_state["wc_mode"] = "filter" if wc_mode.startswith("для каждого") else "well"
@@ -418,7 +423,8 @@ def _watering_map(c_case, comp, fc, li: int, rho: float, title: str):
 def _cone_section(c_case, comp, fc, li: int, month: int, owc, goc, rules, title: str, barrier=None):
     """Разрез вдоль ствола: траектория по абс. отметке, ВНК/ГНК, поднявшаяся вода и опустившийся газ."""
     sl = c_case.slices
-    pts = [(k, (s.top + s.bottom) / 2, (s.top_tvd + s.bottom_tvd) / 2) for k, s in enumerate(sl) if s.bottom_tvd > 0]
+    sign = ao_sign(sl)                    # АО выгрузки: глубина (+1) или TVDSS (−1)
+    pts = [(k, (s.top + s.bottom) / 2, (s.top_tvd + s.bottom_tvd) / 2) for k, s in enumerate(sl) if s.bottom_tvd]
     if len(pts) < 2:
         return None
     md = [p[1] for p in pts]
@@ -431,7 +437,7 @@ def _cone_section(c_case, comp, fc, li: int, month: int, owc, goc, rules, title:
             d = fc.slice_info.get((li, k), {})
             fw = d.get("front_w") or []
             frac = fw[min(i, len(fw) - 1)] if fw and d.get("vertical") else 0.0
-            front.append(owc - (d.get("d_owc") or 0.0) * frac)
+            front.append(owc - sign * (d.get("d_owc") or 0.0) * frac)
         fig.add_trace(go.Scatter(x=md, y=[owc] * len(md), mode="lines", line=dict(color="#2f7fd8", width=1),
                                  name="ВНК", hoverinfo="skip"))
         fig.add_trace(go.Scatter(x=md, y=front, mode="lines", fill="tonexty", fillcolor="rgba(47,127,216,0.35)",
@@ -443,14 +449,14 @@ def _cone_section(c_case, comp, fc, li: int, month: int, owc, goc, rules, title:
             d = fc.slice_info.get((li, k), {})
             fg = d.get("front_g") or []
             frac = fg[min(i, len(fg) - 1)] if fg and d.get("d_goc") is not None else 0.0
-            front.append(goc + (d.get("d_goc") or 0.0) * frac)
+            front.append(goc + sign * (d.get("d_goc") or 0.0) * frac)
         fig.add_trace(go.Scatter(x=md, y=[goc] * len(md), mode="lines", line=dict(color="#d64545", width=1),
                                  name="ГНК", hoverinfo="skip"))
         fig.add_trace(go.Scatter(x=md, y=front, mode="lines", fill="tonexty", fillcolor="rgba(214,69,69,0.30)",
                                  line=dict(color="#d64545", width=1.5), name="газ (фронт)",
                                  hovertemplate="%{x:.0f} м<br>фронт газа %{y:.1f} м АО<extra></extra>"))
     if barrier and barrier.get("top_tvd"):
-        b_top, b_bot = barrier["top_tvd"], barrier["top_tvd"] + barrier.get("thickness", 0.0)
+        b_top, b_bot = barrier["top_tvd"], barrier["top_tvd"] + sign * barrier.get("thickness", 0.0)
         fig.add_trace(go.Scatter(x=[md[0], md[-1], md[-1], md[0], md[0]], y=[b_top, b_top, b_bot, b_bot, b_top],
                                  fill="toself", fillcolor="rgba(120,120,120,0.45)", line=dict(color="#777", width=1),
                                  name=f"барьер ({barrier.get('perm', 0):g} мД)", hoverinfo="name"))
@@ -505,7 +511,9 @@ def _dynamics_charts(cases, variants, fkw, rho, rules, state):
             st.plotly_chart(fig, use_container_width=True, key=f"section_{name}_{li}")
             st.caption("Вода поднимается от ВНК, газ опускается от ГНК (Баклей–Леверетт с гравитацией). Когда фронт "
                        "доходит до ствола — прорыв. Показана только подошвенная часть; вода сбоку (законтурная, ППД) "
-                       "на разрезе не видна — её прорыв в таблице ниже («Откуда вода»). Масштаб по вертикали растянут.")
+                       "на разрезе не видна — её прорыв в таблице ниже («Откуда вода»). Масштаб по вертикали растянут. "
+                       "Фронт здесь плоский, во всю ширину дренирования: реальный конус под стволом локальнее и при "
+                       "дебите выше критического (Дитц) растёт быстрее, чем показывает модель.")
     elif fkw.get("displacement") == "bl":
         st.caption("Разрез с конусами появится, если задать ВНК или ГНК в «Контактах» (абс. отметка).")
 
@@ -524,7 +532,8 @@ def _forecast_settings(case):
         disp = st.radio("Вытеснение", ["Баклей–Леверетт: фронт, конусы от ВНК и ГНК",
                                        "упрощённое: обводнение сразу (как раньше)"], horizontal=True,
                         help="Баклей–Леверетт: вода (и газ шапки) приходит фронтом; при заданных в «Контактах» "
-                             "ВНК/ГНК — снизу и сверху через столб пласта с гравитацией (конусы).")
+                             "ВНК/ГНК — снизу и сверху через весь столб пласта с гравитацией («конусы»: фронт "
+                             "считается во всю ширину дренирования, локальный конус под стволом — нет).")
         w1, w2 = st.columns([3, 2])
         src = w1.radio("Источник воды (для Баклея–Леверетта)",
                        ["смешанный: снизу и сбоку", "снизу — подошвенная вода от ВНК",
@@ -534,6 +543,11 @@ def _forecast_settings(case):
         share = 1.0 if src.startswith("снизу") else 0.0 if src.startswith("сбоку") else w2.slider(
             "Доля подошвенной воды", 0.0, 1.0, 0.5, 0.05,
             help="Какая часть компенсации приходит снизу от ВНК; остальное — сбоку")
+        h1, _h2 = st.columns([1, 2])
+        p_wf_min = h1.number_input("Рзаб мин., атм (0 — Рзаб постоянное)", 0.0, 500.0, 0.0, 5.0,
+                                   help="Больше 0 — Рзаб снижается вслед за Рпл (механизированный подъём): депрессия "
+                                        "остаётся начальной, пока Рзаб не дойдёт до этого предела. 0 — Рзаб держится "
+                                        "на «Рзаб в прогнозе» весь срок, дебит падает вместе с Рпл")
         st.markdown("**Перетоки через пакеры** (негерметичность, износ эластомеров)")
         l1, l2, _ = st.columns([1, 1, 4])
         leak = l1.number_input("Доля потенциала, %", 0.0, 100.0, 0.0, 1.0,
@@ -553,7 +567,7 @@ def _forecast_settings(case):
             fixed=e4.number_input("Прочее на компоновку, тыс. руб.", 0.0, 1e6, d.fixed, 100.0))
     fkw = dict(months=int(years * 12), vrr=vrr, k_oper=k_oper, q_min=q_min, wc_max=wc_max,
                leak=leak / 100, leak_growth=growth / 100, displacement="bl" if disp.startswith("Баклей") else "piston",
-               bottom_share=share)
+               bottom_share=share, p_wf_min=p_wf_min or None)
     return fkw, p_wf, econ, int(years)
 
 
@@ -594,6 +608,8 @@ def render():
     fkw["zones"] = [zones] * len(cases)
     cf = state.get("crossflow", {"crossflow": True, "trans_mult": 1.0})
     contacts = state.get("contacts", {})
+    for message in contact_warnings(case.slices, contacts.get("goc_tvd"), contacts.get("owc_tvd")):
+        st.warning(message)
     fkw.update(cf, owc_tvd=contacts.get("owc_tvd"), goc_tvd=contacts.get("goc_tvd"), barrier=state.get("barrier"))
     if fkw["owc_tvd"] is None:
         fkw["bottom_share"] = 0.0          # без ВНК вода только сбоку
@@ -628,6 +644,7 @@ def render():
     wc = state.wcomp
     ao = state.all_open
     lp = state.lp
+    stale = state.get("comp_key") != key       # пересчитали только что — результат уже новый
     if stale:
         st.warning("Параметры изменились — нажмите «Подобрать компоновку», чтобы пересчитать "
                    "накопленную нефть или NPV. Ниже — прежний результат.")
@@ -734,14 +751,18 @@ def render():
     st.subheader("4. Прогноз добычи и экономика")
     st.caption("Помесячно на той же физике срезов: давление — по матбалансу объекта от отбора нефти и воды, "
                "компенсация замещает отобранный объём водой и держит давление, изолированные зоны отдают в фильтры "
-               "заданную долю потенциала (перетоки). Параметры — в блоке «Прогноз, перетоки, экономика» выше.")
+               "заданную долю потенциала (перетоки). Параметры — в блоке «Прогноз, перетоки, экономика» выше. "
+               "На графике давления сплошные линии — Рпл, пунктирные — Рзаб. "
+               + (f"Рзаб снижается вслед за Рпл, но не ниже {fkw['p_wf_min']:g} атм." if fkw.get("p_wf_min") else
+                  "Рзаб постоянное на весь срок: когда Рпл опускается до него, дебит исчерпывается и прогноз "
+                  "останавливается."))
     fc, fo = lp.forecast, state.fc_open
     variants = [("подобранная", wc, fc, "#2e9d4f")]
     if goal != "rate":
         variants.append(("на начальный Qн", lp.base, lp.base_forecast, "#e07b00"))
     variants.append(("своя", man, state.fc_man, "#5b6abf"))
     variants.append(("всё открыто", ao, fo, "#9aa0a6"))
-    fig = make_subplots(rows=1, cols=4, subplot_titles=("Qн, т/сут", "Обводнённость, %", "Рпл, атм",
+    fig = make_subplots(rows=1, cols=4, subplot_titles=("Qн, т/сут", "Обводнённость, %", "Рпл и Рзаб, атм",
                                                         "Накопленный NPV, млн руб."))
     for name, w, f, col in variants:
         t = [m.month for m in f.months]
@@ -750,6 +771,9 @@ def render():
                                  showlegend=False), 1, 2)
         fig.add_trace(go.Scatter(x=t, y=[m.p_res for m in f.months], name=name, line=dict(color=col),
                                  showlegend=False), 1, 3)
+        fig.add_trace(go.Scatter(x=t, y=[m.p_wf for m in f.months], name=f"{name}: Рзаб", showlegend=False,
+                                 line=dict(color=col, width=1, dash="dot"),
+                                 hovertemplate="%{y:.1f} атм<extra>Рзаб</extra>"), 1, 3)
         cf = cash_flow(f, econ)
         cap = capex(cases, w, econ).total
         fig.add_trace(go.Scatter(x=[0] + [r["month"] for r in cf], y=[-cap] + [r["npv"] - cap for r in cf], name=name,
@@ -808,8 +832,10 @@ def render():
         if brows:
             st.dataframe(pd.DataFrame(brows), hide_index=True, use_container_width=True)
         st.caption("Прорыв — первый месяц, когда фронт вытесняющей фазы дошёл до забоя среза. «Фронт неустойчив» — "
-                   "приток воды к срезу выше критического дебита Дитца: конус растёт. ВНК и ГНК задаются в "
-                   "«Контактах» (абс. отметка); без них — фронт с латерали.")
+                   "приток воды к срезу выше критического дебита Дитца: в пласте на таком режиме растёт конус, "
+                   "а модель считает фронт плоским во всю ширину дренирования — вода придёт раньше расчёта. "
+                   "ВНК и ГНК задаются в «Контактах» (абс. отметка, знак — как у столбцов АО); без них — фронт "
+                   "с латерали.")
     st.markdown(f"**Итоги за {years} лет**")
     st.dataframe(pd.DataFrame(econ_rows), hide_index=True, use_container_width=True)
     st.caption(f"НГЗ дренируемого объёма подобранной компоновки: {fc.oip:.0f} тыс. т. Стоимость компоновки — по "

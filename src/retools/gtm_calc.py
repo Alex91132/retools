@@ -6,9 +6,10 @@
 начальном давлении, насыщенности и ОФП Бейкера, продуктивность Get_J,
 депрессия Get_dP, стартовые Qж/Qн/обводнённость, безразмерная
 продуктивность Jd, запасы (НГЗ на истощение и вытеснение — круг площади
-«стадиона» вокруг ствола, прирост от ППД по соотношению скважин ППД/доб.),
-подвижные запасы и потенциальный КИН (палетка доли НПЗ при предельной
-обводнённости).
+дренирования вокруг ствола: по умолчанию формула листа с удвоенной полосой
+2·R·L, опционально «стадион», см. drainage_radius; прирост от ППД по
+соотношению скважин ППД/доб.), подвижные запасы и потенциальный КИН (палетка
+доли НПЗ при предельной обводнённости).
 
 Расчёт добычи — шаг за шагом (месяц, при скачках давления — 10 суток), две
 части пласта:
@@ -20,7 +21,8 @@
   текущей компенсации), Sw растёт с отбором от НПЗ, ОФП смеси — палетки
   Kro/Krw Mix, продуктивность — Get_J с текущими μ, Ct, B;
 - Qж = Qж ист. + Qж завод.; остановка по минимальному Qн и предельной
-  обводнённости; сводка по датам — лист «Результат расчёта».
+  обводнённости — расчёт скважины закончен (на листе после остановки строки
+  идут дальше с #Н/Д); сводка по датам — лист «Результат расчёта».
 
 Имена переменных — буквы столбцов книги, чтобы порт сверялся с листами один
 к одному. Особенности книги сохранены и отмечены в комментариях.
@@ -136,12 +138,33 @@ def _num(v) -> float:
     return 0.0 if v is None or v == "" else v
 
 
-def rating_row(inp: dict, obj: ObjectSheet, cj_with_ci: bool = False) -> dict:
+def drainage_radius(r: dict, AF: float, U: float, AA: float, drainage_area: str = "book") -> float:
+    """Радиус круга, равновеликого площади дренирования ствола (для запасов НГЗ: CG, CH).
+
+    AF — Rконт, U — L ГС эфф., AA — Xf трещины. «book» — формула листа:
+    AF·2·U + (AA·2·U для трещин «поперёк», иначе U·2·AF) + π·AF². Для ГС, МЗС и
+    трещин «вдоль» полоса 2·Rконт·L входит дважды — площадь завышена на
+    (2·R·L)/(2·R·L + π·R²); для «поперёк» полоса имеет ширину 2·(Rконт + Xf).
+    Сохранена для сверки с книгой. «stadium» — «стадион» 2·a·L + π·a²:
+    a = Rконт, для трещин «поперёк» — max(Rконт, Xf).
+    """
+    if drainage_area == "stadium":
+        a = max(AF, AA) if (r.get("AE") == "Поперёк" and AA > 0) else AF
+        return math.sqrt((2 * a * U + XL_PI * a ** 2) / XL_PI)
+    if drainage_area != "book":
+        raise ValueError(f"неизвестная площадь дренирования: {drainage_area!r} (book | stadium)")
+    side = AA * 2 * U if r.get("AE") == "Поперёк" else U * 2 * AF
+    return math.sqrt((AF * 2 * U + side + XL_PI * AF ** 2) / XL_PI)
+
+
+def rating_row(inp: dict, obj: ObjectSheet, cj_with_ci: bool = False, drainage_area: str = "book") -> dict:
     """Строка «Рейтинга ГТМ»: входы (A:AY) + расчётные столбцы (AZ:DG).
 
     cj_with_ci — вариант книги для строк 8 и ниже: «НПЗ вытеснение» CJ считается
     от НГЗ вытеснения вместе с приростом от ППД (CH + CI), хотя прирост НПЗ от ППД
     (CK) потом прибавляется к нему ещё раз; в строке 7 книги и по умолчанию — от CH.
+    drainage_area — площадь дренирования в запасах (CG, CH): «book» (по умолчанию,
+    как на листе) или «stadium» — см. drainage_radius.
     """
     r = {k: inp.get(k) for k in INPUT_COLS}
     g = lambda c: _num(r.get(c))     # noqa: E731
@@ -187,8 +210,7 @@ def rating_row(inp: dict, obj: ObjectSheet, cj_with_ci: bool = False) -> dict:
     r["CF"] = 0.0 if M * O == 0 else (18.42 * r["DC"] * r["DE"] * r["DF"]) / (M * O)       # Get_Jd
     r["AO"] = r["CF"]
     AF, U, AA = g("AF"), g("U"), g("AA")
-    side = AA * 2 * U if r.get("AE") == "Поперёк" else U * 2 * AF
-    r_eq = math.sqrt((AF * 2 * U + side + XL_PI * AF ** 2) / XL_PI)    # «стадион» (в книге 2·AF·U учтено дважды)
+    r_eq = drainage_radius(r, AF, U, AA, drainage_area)
     r["CG"] = ph.get_n(N, r["CT"], 1, r_eq, Q, M * (1 - S))
     r["CH"] = ph.get_n(N, r["CT"], 1, r_eq, Q, M * S)
     r["CI"] = 0.0 if g("AL") == 0 else g("AM") * ph.get_n(N, r["CT"], 1, AF, Q, M * S)
@@ -256,6 +278,12 @@ def production_rows(rating: list[dict], obj, max_rows: int | None = None, progre
 
     obj — ObjectSheet или словарь {код объекта (столбец G): ObjectSheet};
     progress(i_well, n_wells, row) — необязательный обратный вызов.
+
+    Расчёт скважины заканчивается её длительностью (AY) или остановкой (мин. Qн,
+    пред. обводнённость). На листе после остановки строки идут дальше с #Н/Д
+    (DR = #Н/Д при Qж завод. = 0 → закачка, матбаланс и давление заводнения);
+    здесь они не создаются, накопленная добыча скважины переносится на
+    следующие месяцы (result_by_month).
     """
     rows: list[dict] = []
     dy_hist: list[float] = []
@@ -267,7 +295,7 @@ def production_rows(rating: list[dict], obj, max_rows: int | None = None, progre
         w = rating[gt_prev]
         o = obj[w.get("G")] if isinstance(obj, dict) else obj
         r = _step(w, prev, o, dy_hist)
-        r["GT"] = gt_prev + 1 if (r["FM"] == r["AY"] or r["AY"] == 0) else gt_prev
+        r["GT"] = gt_prev + 1 if (r["FM"] == r["AY"] or r["AY"] == 0 or _stopped(r)) else gt_prev
         rows.append(r)
         dy_hist.append(r["DY"])
         gt_prev = r["GT"]
@@ -433,13 +461,18 @@ def _step(w: dict, p: dict | None, obj: ObjectSheet, dy_hist: list) -> dict:
     EH = (DT * FN * AX) + (0 if first else pv("EH"))
     ED = _mbe_lhs(EE, EN, EP, EQ, EJ, EI, EF, EO, 0.0, 0.0, EH, CD) / (DZ * 10) + lhs_r
     # --- добыча шага ---
-    FO = BE * FN / 1000 * AX
+    # Остановленная на этой строке скважина (Qн ниже минимума — BE = #Н/Д, или остановлена строкой
+    # раньше) ничего не добывает: добыча шага 0, накопленные переносятся. На листе FO = #Н/Д и
+    # накопленные (FV, FZ…) тоже #Н/Д — в сводке скважина выпадала бы из итога.
+    q_o = 0.0 if _isna(BE) else BE
+    q_l = 0.0 if _isna(BC) else BC
+    FO = q_o * FN / 1000 * AX
     FP = FO / BM
-    FS = BC * FN / 1000 * AX
+    FS = q_l * FN / 1000 * AX
     FR = FS - FP
     FQ = FO + FR
     FT = DT * FN * AX / 1000
-    FU = _safe(lambda: BE * BF / BM / 1000000 * AX, NA)
+    FU = 0.0 if _isna(BE) else _safe(lambda: BE * BF / BM / 1000000 * AX, NA)
     cum = {}
     for c, val in (("FV", FO), ("FW", FP), ("FX", FQ), ("FY", FR), ("FZ", FS), ("GA", FT), ("GB", FU)):
         cum[c] = val if first else val + pv(c)
