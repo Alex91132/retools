@@ -11,7 +11,6 @@ from .intervals_io import RigisData, IntervalChoice, read_rigis
 from .jd import get_jd, get_x_f
 from .jd_pallets import Pallet, default_pallet
 from .cpvt import CPVT
-from .production import produce, ProductionProfile, MonthResult
 from .gtm_io import GtmWell, read_gtm, read_result
 from .pallets import Grid, default_pallets, read_pallets, mu_mix, kro_mix, krw_mix
 from .pvt_mbe import (ControlFluid, corey_kro, corey_krw, eff_mu, eff_fvf,
@@ -26,7 +25,6 @@ __all__ = [
     "Pallet", "default_pallet", "ControlFluid", "CPVT", "Grid", "default_pallets", "read_pallets",
     "mu_mix", "kro_mix", "krw_mix",
     "GtmWell", "read_gtm", "read_result",
-    "produce", "ProductionProfile", "MonthResult",
     "corey_kro", "corey_krw", "eff_mu", "eff_fvf", "frac_flow", "kro_baker",
     "mbe_lhs", "mbe_rhs", "rp_from_relperm", "sw_from_fw", "total_compressibility",
 ]

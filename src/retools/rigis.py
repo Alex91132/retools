@@ -46,6 +46,42 @@ class Slice:
         return self.saturation.strip().lower() == "газ"
 
 
+def ao_sign(slices: Sequence[Slice]) -> int:
+    """Знак оси абсолютных отметок (АО) выгрузки: +1 — АО положительные (глубина, растёт вниз),
+    −1 — АО отрицательные (TVDSS: вниз — уменьшение).
+
+    Определяется по самим отметкам срезов (0 — отметки нет, как и раньше). Все сравнения
+    с контактами и барьерами идут по оси «вниз — больше»: z = ao_sign·АО, поэтому годятся
+    оба соглашения — лишь бы контакты были в том же, что и столбцы АО выгрузки.
+    """
+    return -1 if any(s.top_tvd < 0 or s.bottom_tvd < 0 for s in slices) else 1
+
+
+def contact_warnings(slices: Sequence[Slice], goc_tvd: float | None = None,
+                     owc_tvd: float | None = None) -> list[str]:
+    """Замечания по ГНК/ВНК (АО): другой знак отметки, контакт вне интервала ствола, нет столбцов АО."""
+    if not goc_tvd and not owc_tvd:
+        return []
+    sign = ao_sign(slices)
+    marks = sorted(sign * v for s in slices for v in (s.top_tvd, s.bottom_tvd) if v)
+    if not marks:
+        return ["Задан ГНК или ВНК, но в выгрузке нет абс. отметок (АО) — отступы от контактов "
+                "и подошвенная вода не учитываются"]
+    convention = "отрицательные (TVDSS)" if sign < 0 else "положительные (глубина)"
+    out = []
+    for name, c in (("ГНК", goc_tvd), ("ВНК", owc_tvd)):
+        if not c:
+            continue
+        if (c < 0) != (sign < 0):
+            out.append(f"{name} {c:g}: знак отметки не совпадает со знаком АО выгрузки ({convention}) — "
+                       "контакт не сработает. Задайте его в том же соглашении, что и столбцы АО")
+        elif name == "ВНК" and sign * c < marks[0]:
+            out.append(f"ВНК {c:g} выше кровли самого верхнего среза — весь ствол ниже контакта")
+        elif name == "ГНК" and sign * c > marks[-1]:
+            out.append(f"ГНК {c:g} ниже подошвы самого нижнего среза — весь ствол выше контакта")
+    return out
+
+
 @dataclass(frozen=True)
 class IntervalParams:
     """Строка блока «Выбор» (B:K, строки 4-13): интервал и параметры пласта."""
@@ -207,6 +243,7 @@ def compute(case: RigisCase, obj: FieldObject, pallets: JdSectionPallets,
     t_C = prm["t_C"]
     sg_pwf = obj.sg(d.p_wf)
     bo_pwf = obj.bo_curve_at(d.p_wf)
+    sign = ao_sign(sl)
     results = []
     for k_s, (s, t, u) in enumerate(zip(sl, t_col, used)):
         r = SliceResult(interval=t, used=u)
@@ -266,8 +303,10 @@ def compute(case: RigisCase, obj: FieldObject, pallets: JdSectionPallets,
         r.l_section = s.h                                           # BT
         if case.well_type == "vertical":
             # расширение (в книге нет): пласт-срез вскрыт вертикальным стволом,
-            # мощность — по вертикали (TVD), если задана; продуктивности слоёв складываются
-            h_v = (s.bottom_tvd - s.top_tvd) if s.bottom_tvd > s.top_tvd else s.h
+            # мощность — по вертикали (TVD) для слоя, который ствол проходит вниз
+            # (при АО любого знака); иначе — мощность по стволу; продуктивности слоёв складываются
+            dz = sign * (s.bottom_tvd - s.top_tvd)
+            h_v = dz if dz > 0 else s.h
             r.k_section = 1.0
             r.pi = ph.get_j_obsolete(d.kv_kh, s.phi, 0.0, d.t_pss, r_e, d.r_w, h_v, s.perm, 0.0,
                                      r.mu, r.ct, r.b, 0.3)

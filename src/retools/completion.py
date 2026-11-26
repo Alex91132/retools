@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .field_object import FieldObject, JdSectionPallets
-from .rigis import RigisCase, compute
+from .rigis import RigisCase, ao_sign, compute
 
 
 @dataclass
@@ -192,14 +192,17 @@ def forbidden_near_gas(slices, offset: float) -> list[str]:
 def forbidden_mask(slices, gas_offset: float = 0.0, goc_tvd: float | None = None, goc_offset: float = 0.0,
                    owc_tvd: float | None = None, owc_offset: float = 0.0) -> list[str]:
     """Причина запрета вскрытия среза ('' — можно): отступ от газа по стволу,
-    от ГНК и ВНК по абсолютной отметке (АО растёт вниз; нужны колонки АО выгрузки)."""
+    от ГНК и ВНК по абсолютной отметке (нужны колонки АО выгрузки). АО срезов и
+    контактов — в одном соглашении: глубина (положительные) или TVDSS (отрицательные)."""
     out = forbidden_near_gas(slices, gas_offset)
+    sign = ao_sign(slices)
+    z_goc, z_owc = (None if goc_tvd is None else sign * goc_tvd), (None if owc_tvd is None else sign * owc_tvd)
     for k, s in enumerate(slices):
-        if out[k] or s.bottom_tvd <= 0:
+        if out[k] or sign * s.bottom_tvd <= 0:
             continue
-        if goc_tvd is not None and s.top_tvd < goc_tvd + goc_offset:
+        if z_goc is not None and sign * s.top_tvd < z_goc + goc_offset:
             out[k] = "отступ от ГНК"
-        elif owc_tvd is not None and s.bottom_tvd > owc_tvd - owc_offset:
+        elif z_owc is not None and sign * s.bottom_tvd > z_owc - owc_offset:
             out[k] = "отступ от ВНК"
     return out
 
