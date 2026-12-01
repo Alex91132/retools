@@ -128,3 +128,11 @@ def test_calc_from_book_matches_rating_sheet(capsys):
     code, out = _run(capsys, "--book", BOOK, "--well", "1", "--months", "3")
     printed = re.search(r"Рейтинг: Qж ([\d.]+) м³/сут, Qн ([\d.]+) т/сут", out)
     assert code == 0 and float(printed.group(2)) == pytest.approx(expect["BE"], abs=0.05)
+
+def test_version_flag(capsys):
+    import retools
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--version"])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "retools" in out and retools.__version__ in out
