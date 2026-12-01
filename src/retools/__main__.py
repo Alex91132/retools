@@ -173,9 +173,15 @@ def cmd_info(args):
     return 0
 
 
+def _version() -> str:
+    import retools
+    return retools.__version__
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="retools",
                                      description="Порт RE Tools на Python")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {_version()}")
     sub = parser.add_subparsers(dest="command")
 
     # calc

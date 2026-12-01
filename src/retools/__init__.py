@@ -17,7 +17,7 @@ from .pvt_mbe import (ControlFluid, corey_kro, corey_krw, eff_mu, eff_fvf,
                       frac_flow, kro_baker, mbe_lhs, mbe_rhs, rp_from_relperm,
                       sw_from_fw, total_compressibility)
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 __all__ = [
     "Scenario", "FactorResult", "decompose", "factors_sorted",
     "Interval", "WellIntervals", "RigisData", "IntervalChoice", "read_rigis",

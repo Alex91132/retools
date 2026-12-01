@@ -121,7 +121,7 @@ TVDSS: соглашение определяется по знаку отмет�
 
 ```bash
 pip install -e ".[dev]"     # сам пакет и pytest
-pytest                      # как в CI: 219 проходят, 9 пропускаются
+pytest                      # как в CI: 220 проходят, 9 пропускаются
 python -m retools --help    # CLI: calc, fa, pvt, info
 streamlit run app.py        # интерфейс, нужен extra [ui]
 ```
@@ -132,12 +132,12 @@ streamlit run app.py        # интерфейс, нужен extra [ui]
 неё они пропускаются. Если книга есть:
 
 ```bash
-RETOOLS_BOOK="/путь/RE Tools.xlsm" pytest      # с extra [ui]: 231 passed, 1 skipped
+RETOOLS_BOOK="/путь/RE Tools.xlsm" pytest      # с extra [ui]: 232 passed, 1 skipped
 ```
 
-Проверено на книге 18.08.23 с extra `[ui]`: 231 passed, 1 skipped. Если установлен
+Проверено на книге 18.08.23 с extra `[ui]`: 232 passed, 1 skipped. Если установлен
 ещё и необязательный `reservoir-core` (ядро Лапласа для `jd_generator`), проходят
-и его 3 теста — 234 passed, 0 skipped. Остальной паритет воспроизводится без книги
+и его 3 теста — 235 passed, 0 skipped. Остальной паритет воспроизводится без книги
 по контрольным выгрузкам в пакете (`src/retools/data/`): палетки, PVT на 36
 давлениях, матбаланс на 19 давлениях, кейс РИГИС 4210H.
 
