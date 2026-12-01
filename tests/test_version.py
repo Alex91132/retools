@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-import tomllib
+import re
 from pathlib import Path
 
 import retools
@@ -12,8 +12,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_version_matches_pyproject():
-    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert retools.__version__ == data["project"]["version"]
+    # без tomllib: он появился только в Python 3.11, а CI гоняет и 3.10
+    text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    m = re.search(r'^version = "([^"]+)"', text, re.M)
+    assert m, "в pyproject.toml нет поля version"
+    assert retools.__version__ == m.group(1)
 
 
 def test_changelog_has_current_version():
