@@ -152,3 +152,54 @@ def test_contact_warnings():
     assert len(contact_warnings(pos, 1550.0, 1600.0)) == 1                    # ГНК ниже ствола
     assert "выше кровли" in contact_warnings(pos, None, 1400.0)[0]            # ВНК выше ствола
     assert "нет абс. отметок" in contact_warnings(none, None, 1600.0)[0]
+
+def test_mixed_sign_keeps_positive_convention_and_warns():
+    """Одна «битая» строка не переворачивает соглашение; о смешанных знаках предупреждаем."""
+    from retools.rigis import ao_sign, depth_sign_warnings
+    from retools.resources import data_path
+    from retools.rigis_io import load_project
+    import dataclasses
+
+    case, _obj, _pal = load_project(data_path("rigis_4210H_project.json"))
+    slices = list(case.slices)
+    slices[5] = dataclasses.replace(slices[5], top_tvd=-slices[5].top_tvd,
+                                    bottom_tvd=-slices[5].bottom_tvd)
+    assert ao_sign(slices) == 1                     # по большинству — глубина положительная
+    messages = depth_sign_warnings(slices)
+    assert len(messages) == 1
+    assert "Смешанные знаки" in messages[0]
+    assert "положительных" in messages[0] and "отрицательных" in messages[0]
+
+
+def test_clean_data_has_no_sign_warnings():
+    from retools.rigis import depth_sign_warnings
+    from retools.resources import data_path
+    from retools.rigis_io import load_project
+    import dataclasses
+
+    case, _obj, _pal = load_project(data_path("rigis_4210H_project.json"))
+    assert depth_sign_warnings(case.slices) == []
+    neg = [dataclasses.replace(s, top_tvd=-s.top_tvd, bottom_tvd=-s.bottom_tvd) for s in case.slices]
+    assert depth_sign_warnings(neg) == []
+
+
+def test_mixed_sign_does_not_break_plan():
+    """Смешанные знаки: расчёт не падает, отбрасывается только «битая» строка."""
+    from retools.completion import forbidden_mask
+    from retools.completion import plan
+    from retools.resources import data_path
+    from retools.rigis_io import load_project
+    import dataclasses
+
+    case, obj, pal = load_project(data_path("rigis_4210H_project.json"))
+    clean = sum(1 for r in forbidden_mask(case.slices, 0.0, None, 0.0, 1625.0, 20.0) if r)
+    slices = list(case.slices)
+    slices[5] = dataclasses.replace(slices[5], top_tvd=-slices[5].top_tvd,
+                                    bottom_tvd=-slices[5].bottom_tvd)
+    mixed = sum(1 for r in forbidden_mask(slices, 0.0, None, 0.0, 1625.0, 20.0) if r)
+    # «битый» срез с другим знаком выпадает из расчёта так же, как запрещённый; но
+    # пользователь уже предупреждён (иначе это было бы молчаливое искажение)
+    assert mixed == clean
+    w = plan(dataclasses.replace(case, slices=slices), obj, pal, max_wc=5.0, owc_tvd=1625.0,
+             owc_offset=20.0)
+    assert w.q_oil >= 0.0

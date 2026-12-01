@@ -31,7 +31,7 @@ from .object_builder import (build_jd_pallets, build_object, jd_settings_from_ob
 from . import ui_theme
 from .report import well_xlsx
 from .rigis import (CompletionRules, Defaults, IntervalParams, Regressions, RigisCase, ao_sign, compute,
-                    contact_warnings, read_case_from_book)
+                    contact_warnings, depth_sign_warnings, read_case_from_book)
 from .rigis_io import (case_from_dict, case_to_dict, load_project, project_bytes,
                        read_rigis_table, save_project)
 
@@ -598,6 +598,8 @@ def render():
         case = _settings(state.case)
     obj, pal = state.obj, state.pal
     for message in p_init_warnings(obj.params):
+        st.warning(message)
+    for message in depth_sign_warnings(case.slices):
         st.warning(message)
     cases = split_laterals(case)
     if len(cases) > 1:

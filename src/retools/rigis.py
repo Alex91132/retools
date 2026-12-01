@@ -46,15 +46,38 @@ class Slice:
         return self.saturation.strip().lower() == "газ"
 
 
+def _tvd_marks(slices: Sequence[Slice]) -> list[float]:
+    """Непустые абс. отметки срезов (0 — отметки нет, как и раньше)."""
+    return [v for s in slices for v in (s.top_tvd, s.bottom_tvd) if v]
+
+
 def ao_sign(slices: Sequence[Slice]) -> int:
     """Знак оси абсолютных отметок (АО) выгрузки: +1 — АО положительные (глубина, растёт вниз),
     −1 — АО отрицательные (TVDSS: вниз — уменьшение).
 
-    Определяется по самим отметкам срезов (0 — отметки нет, как и раньше). Все сравнения
-    с контактами и барьерами идут по оси «вниз — больше»: z = ao_sign·АО, поэтому годятся
-    оба соглашения — лишь бы контакты были в том же, что и столбцы АО выгрузки.
+    Определяется по большинству отметок: одна «битая» строка другого знака не переворачивает
+    соглашение для всей скважины (о смешанных знаках предупреждает depth_sign_warnings).
+    Все сравнения с контактами и барьерами идут по оси «вниз — больше»: z = ao_sign·АО,
+    поэтому годятся оба соглашения — лишь бы контакты были в том же, что и столбцы АО.
     """
-    return -1 if any(s.top_tvd < 0 or s.bottom_tvd < 0 for s in slices) else 1
+    marks = _tvd_marks(slices)
+    neg = sum(1 for v in marks if v < 0)
+    pos = sum(1 for v in marks if v > 0)
+    return -1 if neg > pos else 1
+
+
+def depth_sign_warnings(slices: Sequence[Slice]) -> list[str]:
+    """Предупреждает о смешанных знаках абс. отметок: срезы другого знака молча отбросятся."""
+    marks = _tvd_marks(slices)
+    pos = sum(1 for v in marks if v > 0)
+    neg = sum(1 for v in marks if v < 0)
+    if not (pos and neg):
+        return []
+    convention = "отрицательные (TVDSS)" if neg > pos else "положительные (глубина)"
+    return [f"Смешанные знаки абсолютных отметок: {pos} положительных и {neg} отрицательных. "
+            f"Соглашение выбрано по большинству — {convention}; срезы с отметками другого знака "
+            f"считаются «выше нуля» и молча отбрасываются при отступах и подошвенной воде. "
+            f"Проверьте столбцы АО выгрузки."]
 
 
 def contact_warnings(slices: Sequence[Slice], goc_tvd: float | None = None,
