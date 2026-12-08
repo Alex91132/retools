@@ -4,6 +4,7 @@
 Покрывает вкладки книги: «РИГИС» (подбор компоновки ГС/МЗС), «PVT_MBE_Waterflood»
 (PVT, матбаланс, палетки заводнения), «Нормировка Jd ГС по секциям», «Рейтинг ГТМ»,
 «Расчёт добычи», «ФА». Статус по вкладкам и известные расхождения — docs/PORTING.md.
+Сверх книги — модуль корреляционных схем retools.correlation (docs/corr_spec.md).
 """
 from .fa import Scenario, FactorResult, decompose, factors_sorted
 from .intervals import Interval, WellIntervals
@@ -17,7 +18,7 @@ from .pvt_mbe import (ControlFluid, corey_kro, corey_krw, eff_mu, eff_fvf,
                       frac_flow, kro_baker, mbe_lhs, mbe_rhs, rp_from_relperm,
                       sw_from_fw, total_compressibility)
 
-__version__ = "0.4.1"
+__version__ = "0.5.0"
 __all__ = [
     "Scenario", "FactorResult", "decompose", "factors_sorted",
     "Interval", "WellIntervals", "RigisData", "IntervalChoice", "read_rigis",
