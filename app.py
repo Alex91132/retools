@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Streamlit-приложение retools: интерактивный расчёт добычи.
+"""Streamlit-приложение retools: интерактивный расчёт добычи и корреляционные схемы.
 
 Запуск: streamlit run app.py
 
@@ -10,7 +10,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import streamlit as st
 
-from retools import ui_gtm, ui_rigis, ui_theme
+from retools import ui_correlation, ui_gtm, ui_rigis, ui_theme
 from retools.cpvt import CPVT
 from retools.fa import Scenario, decompose
 from retools.pallets import default_pallets
@@ -29,6 +29,10 @@ def page_rigis() -> None:
 
 def page_gtm() -> None:
     ui_gtm.render()
+
+
+def page_correlation() -> None:
+    ui_correlation.render()
 
 
 def page_pvt() -> None:
@@ -167,6 +171,9 @@ pages = {
     "Расчёт": [
         st.Page(page_rigis, title="Подбор компоновки", icon="🧭", default=True),
         st.Page(page_gtm, title="Расчёт добычи", icon="📊"),
+    ],
+    "Геология": [
+        st.Page(page_correlation, title="Корреляция скважин", icon="🧱"),
     ],
     "Справочники": [
         st.Page(page_pvt, title="PVT-свойства", icon="🧪"),
