@@ -132,7 +132,7 @@ TVDSS: соглашение определяется по знаку отмет�
 
 ```bash
 pip install -e ".[dev]"     # сам пакет и pytest
-pytest                      # как в CI: 293 проходят, 18 пропускаются
+pytest                      # как в CI: 294 проходят, 18 пропускаются
 python -m retools --help    # CLI: calc, corr, fa, pvt, info
 streamlit run app.py        # интерфейс, нужен extra [ui]
 ```
@@ -143,12 +143,12 @@ streamlit run app.py        # интерфейс, нужен extra [ui]
 неё они пропускаются. Если книга есть:
 
 ```bash
-RETOOLS_BOOK="/путь/RE Tools.xlsm" pytest      # с extra [ui]: 330 passed, 6 skipped
+RETOOLS_BOOK="/путь/RE Tools.xlsm" pytest      # с extra [ui]: 331 passed, 6 skipped
 ```
 
-Проверено на книге 18.08.23 с extra `[ui]`: 330 passed, 6 skipped. Если установлен
+Проверено на книге 18.08.23 с extra `[ui]`: 331 passed, 6 skipped. Если установлен
 ещё и необязательный `reservoir-core` (ядро Лапласа для `jd_generator`), проходят
-и его 3 теста — 333 passed, 0 skipped. Остальной паритет воспроизводится без книги
+и его 3 теста — 334 passed, 0 skipped. Остальной паритет воспроизводится без книги
 по контрольным выгрузкам в пакете (`src/retools/data/`): палетки, PVT на 36
 давлениях, матбаланс на 19 давлениях, кейс РИГИС 4210H.
 
@@ -157,14 +157,14 @@ RETOOLS_BOOK="/путь/RE Tools.xlsm" pytest      # с extra [ui]: 330 passed, 
 инклинометрии). Файлы полевые, в репозиторий не входят; без них тесты пропускаются:
 
 ```bash
-RETOOLS_CORR_DIR="/папка с .las и .dev" pytest   # с extra [ui] и книгой: 335 passed, 1 skipped
+RETOOLS_CORR_DIR="/папка с .las и .dev" pytest   # с extra [ui] и книгой: 336 passed, 1 skipped
 ```
 
 Пропуски без книги — 7 тестов на сверку с книгой, 5 на реальные файлы корреляции,
 дымовой тест интерфейса (5 тестов, нужен extra `[ui]`), отрисовка и страница
 корреляции (по одному пропуску на файл без `[ui]`), две картинки в тестах CLI и
 `test_jd_generator.py` (3 теста, нужен `reservoir-core`); файл без своей зависимости
-считается одним пропуском — в CI 293 passed, 18 skipped.
+считается одним пропуском — в CI 294 passed, 18 skipped.
 
 CI прогоняет набор на Python 3.10–3.12, отдельно на NumPy 1.26 и на текущей
 NumPy 2.x, и проверяет установку из собранного wheel — чтобы данные пакета не
