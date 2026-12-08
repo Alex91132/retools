@@ -190,7 +190,7 @@ class Trajectory:
         dl = self.dls()
         over = np.nonzero(np.round(dl, 1) > dls_max)[0]                 # сравнение с точностью подписи: 3,0 при пределе 3 — норма
         if len(over):
-            i = int(over[dl[over].argmax()])
+            i = int(over[np.round(dl[over], 1).argmax()])             # из равных (с точностью подписи) — первый: результат одинаков на любой платформе
             out.append(f"интенсивность искривления до {dl[i]:.1f}°/30 м на MD {self.md[i]:.0f} м "
                        f"— больше {dls_max:g}°/30 м (предел для спуска фильтров и пакеров)")
         return out

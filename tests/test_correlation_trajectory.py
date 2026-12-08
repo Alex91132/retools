@@ -116,6 +116,16 @@ def test_check_reports_step_and_dls():
     assert not any("шаг больше" in m for m in flat.check())          # вертикальный участок в две точки — не замечание
 
 
+def test_check_names_first_of_equal_dls(monkeypatch):
+    """Из равных (с точностью подписи) интервалов называется первый: arccos на разных платформах даёт
+    4,4999999… и 4,5000001… в разном порядке, а сообщение должно быть одним и тем же."""
+    md = np.array([100.0, 200.0, 300.0, 400.0])
+    t = Trajectory.from_stations("x", md, [0.0, 15.0, 30.0, 45.0], [0.0] * 4, kb=0.0)
+    monkeypatch.setattr(Trajectory, "dls", lambda self, unit=30.0: np.array([4.4999999, 4.5000001, 4.5]))
+    (msg,) = [m for m in t.check() if "интенсивность" in m]
+    assert "до 4.5°/30 м на MD 100" in msg
+
+
 # --- пересчёты ------------------------------------------------------------------------------
 
 
