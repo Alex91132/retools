@@ -62,7 +62,8 @@ def figure(panel: Panel, scale: str | None = None, height_cm: float = 24.0, trac
             ax.add_patch(Rectangle((b.u0, b.d0), b.u1 - b.u0, b.d1 - b.d0, fill=False, edgecolor=b.color,
                                    linewidth=0.8, zorder=2))
         for ln in panel.lines:
-            ax.plot(ln.u, ln.d, color=ln.color, linewidth=ln.width * 0.75, linestyle="--" if ln.dash else "-",
+            ax.plot(ln.u, ln.d, color=ln.color, linewidth=ln.width * 0.75,
+                    linestyle={"dash": "--", "dot": ":"}.get(ln.dash, "-") if ln.dash else "-",
                     solid_capstyle="round", zorder=3)
         for t in panel.texts:
             ax.annotate(t.text, xy=(t.u, t.d), xytext=(0, 1.5 if t.lift else 0), textcoords="offset points",

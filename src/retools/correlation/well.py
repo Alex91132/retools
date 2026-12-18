@@ -177,8 +177,8 @@ class Well:
         return {"Скважина": self.name, "KB, м": self.kb, "X, м": self.x, "Y, м": self.y,
                 "Каротаж MD, м": f"{lo:.1f}–{hi:.1f}", "TVD, м": f"{tvd[0]:.1f}–{tvd[1]:.1f}",
                 "АО, м": "—" if z[0] is None else f"{z[0]:.1f}…{z[1]:.1f}",
-                "Отходление, м": float(np.hypot(self.traj.x[-1] - self.traj.x[0], self.traj.y[-1] - self.traj.y[0]))
-                if self.traj else 0.0,
+                "Отходление, м": round(float(np.hypot(self.traj.x[-1] - self.traj.x[0],
+                                                      self.traj.y[-1] - self.traj.y[0])), 2) if self.traj else 0.0,
                 "Кривые": ", ".join(ROLE_TITLE.get(r, "") + "=" + self.label(m) for r, m in self.roles.items())}
 
 

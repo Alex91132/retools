@@ -20,7 +20,8 @@ import math
 
 import numpy as np
 
-from .panel import Panel
+from .panel import LINK_COLOR, Panel
+from .well import ROLE_TITLE, ROLE_UNIT
 
 PICK_STEP = 0.25                              # шаг маркеров выбора по глубине схемы, м
 PICK_COLS = 5                                 # вертикальных рядов маркеров в колонке глубины
@@ -49,6 +50,8 @@ def _hover(line) -> list[str] | None:
     m = line.meta
     if not m:
         return None
+    if m.get("text"):                           # готовая подпись на всю линию (линии связи)
+        return [m["text"]] * len(line.u)
     md = np.asarray(m.get("md"), dtype=float)
     if "values" not in m:
         return None
@@ -182,4 +185,60 @@ def survey_figure(traj, name: str = ""):
     return fig
 
 
-__all__ = ["figure", "pick_from_selection", "survey_figure"]
+MATCH_COLORS = ("#1f4e9c", "#c0621a")             # кривая-источник, кривая-цель
+
+
+def match_figure(match, links: int = 40):
+    """Сопоставление наглядно: слева кривая-источник, в середине кривая-цель как записана, справа цель после
+    деформации (в глубинах источника). Между источником и целью — линии связи в зазоре, как на схеме:
+    чем они наклоннее, тем сильнее разрез сдвинут или растянут.
+
+    Все три — на общей шкале глубины источника и в общих пределах значений; кривые показаны
+    в своих единицах, а сопоставлялись стандартизованные. links — сколько линий связи рисовать.
+    """
+    from plotly.subplots import make_subplots
+
+    go = _go()
+    t, unit = match.depth_title, ROLE_UNIT.get(match.role, "")
+    fig = make_subplots(rows=1, cols=3, shared_yaxes=True, horizontal_spacing=0.05,
+                        subplot_titles=(f"<b>{match.source}</b> — источник", f"<b>{match.target}</b> — как записана",
+                                        f"<b>{match.target}</b> — после деформации"))
+    hover = f"%{{x:.4g}} {unit}<br>{t} %{{y:.1f}} м<extra>%{{fullData.name}}</extra>"
+    spec = dict(mode="lines", connectgaps=False, hovertemplate=hover)
+    fig.add_trace(go.Scatter(x=match.x_raw, y=match.depth, name=match.source, line=dict(color=MATCH_COLORS[0]), **spec), 1, 1)
+    fig.add_trace(go.Scatter(x=match.y_before, y=match.depth, name=f"{match.target}, до", line=dict(color=MATCH_COLORS[1]), **spec),
+                  1, 2)
+    fig.add_trace(go.Scatter(x=match.warped(match.y_raw), y=match.depth, name=f"{match.target}, после",
+                             line=dict(color=MATCH_COLORS[1]), **spec), 1, 3)
+    ii, jj = match.path[:, 0], match.path[:, 1]          # линии связи в зазоре между дорожками: глубина источника → глубина цели
+    step = max(1, int(math.ceil((len(match.depth) - 1) / max(links, 1))))
+    k = int(round(match.shift / match.step))
+    shapes, tips, mid = [], [], []                       # у фигур plotly нет всплывающих подписей — для них невидимые точки
+    for i in range(0, len(match.depth), step):
+        j = jj[ii == i]
+        if len(j) and 0 <= j[0] + k < len(match.y_before) and np.isfinite(match.y_before[j[0] + k]):
+            d_t = float(match.depth[j[0]] + match.shift)
+            shapes.append(dict(type="line", xref="paper", yref="y", x0=float(fig.layout.xaxis.domain[1]),
+                               x1=float(fig.layout.xaxis2.domain[0]), y0=float(match.depth[i]), y1=d_t,
+                               line=dict(color=LINK_COLOR, width=0.7)))
+            tips.append(f"{match.source}: {t} {match.depth[i]:.1f} м ↔ {match.target}: {t} {d_t:.1f} м")
+            mid.append((float(match.depth[i]) + d_t) / 2)
+    finite = np.concatenate([v[np.isfinite(v)] for v in (match.x_raw, match.y_before) if np.isfinite(v).any()])
+    pad = (float(finite.max()) - float(finite.min())) * 0.06 if len(finite) else 1.0
+    if shapes:
+        fig.add_trace(go.Scatter(x=[float(finite.max()) + pad] * len(mid), y=mid, mode="markers", name="связь",
+                                 text=tips, hoverinfo="text", marker=dict(size=7, color="rgba(0,0,0,0)"), showlegend=False), 1, 1)
+    for col in (1, 2, 3):
+        fig.update_xaxes(range=[float(finite.min()) - pad, float(finite.max()) + pad] if len(finite) else None,
+                         title=f"{ROLE_TITLE.get(match.role, match.role)}, {unit}" if unit else None, row=1, col=col,
+                         showgrid=False)
+    fig.update_yaxes(autorange="reversed", title=f"{t}, м", row=1, col=1)
+    fig.update_layout(
+        template="plotly_white", margin=dict(l=10, r=10, t=50, b=40), height=int(min(max((match.hi - match.lo) * 3.2, 420.0), 1100.0)),
+        hovermode="closest", dragmode="zoom", showlegend=False, shapes=shapes,
+        annotations=[dict(a.to_plotly_json(), font=dict(size=12, color=MATCH_COLORS[1] if n else MATCH_COLORS[0]))
+                     for n, a in enumerate(fig.layout.annotations)])     # заголовки — в цвет своих кривых
+    return fig
+
+
+__all__ = ["figure", "match_figure", "pick_from_selection", "survey_figure"]
