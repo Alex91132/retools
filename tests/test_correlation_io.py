@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Чтение кароттажа (LAS 2.0) и инклинометрии (Petrel .dev): кодировки, WRAP, NULL, футы,
+"""Чтение каротажа (LAS 2.0) и инклинометрии (Petrel .dev): кодировки, WRAP, NULL, футы,
 отсутствующие заголовки. Файлы синтетические, реальными данными проверяется
 tests/test_correlation_realdata.py (переменная RETOOLS_CORR_DIR)."""
 import numpy as np

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Скважина корреляционной схемы: роли кривых по названиям, сопоставление кароттажа
+"""Скважина корреляционной схемы: роли кривых по названиям, сопоставление каротажа
 с инклинометрией, поведение без инклинометрии."""
 import shutil
 
@@ -24,7 +24,7 @@ def test_guess_roles_russian_and_english_names():
 
 
 def test_guess_roles_gives_one_role_per_curve():
-    """Два гамма-кароттажа спорят за роль ГК: побеждает кривая с единицей; вторая роль не достаётся."""
+    """Два гамма-каротажа спорят за роль ГК: побеждает кривая с единицей; вторая роль не достаётся."""
     r = guess_roles({"GR": ("API", ""), "GRSAND": ("API", ""), "SGR": ("", "Spectral GR"), "CALI": ("MM", "")})
     assert r == {"gr": "GR", "cali": "CALI"}
     assert guess_roles({"PE": ("B/E", "Photoelectric"), "DEPTH": ("M", "")}, exclude="DEPTH") == {}
@@ -56,7 +56,7 @@ def test_logged_skips_null_edges(make_las):
 def test_frame_lists_well_facts(make_las, make_dev):
     w = Well.from_las(read_las(make_las(strt=400.0, step=10.0)), read_dev(make_dev()))
     row = w.frame()
-    assert row["Скважина"] == "Скв-1" and row["KB, м"] == 50.0 and row["Кароттаж MD, м"] == "400.0–420.0"
+    assert row["Скважина"] == "Скв-1" and row["KB, м"] == 50.0 and row["Каротаж MD, м"] == "400.0–420.0"
     tvd = [float(x) for x in row["TVD, м"].split("–")]
     assert tvd[0] < 400.0 and tvd[1] - tvd[0] < 20.0 and row["АО, м"].startswith("-")   # ствол наклонный: TVD меньше MD
     assert row["Отходление, м"] > 0 and row["Кривые"].startswith("ГК=") and (row["X, м"], row["Y, м"]) == (1000.0, 2000.0)
@@ -76,7 +76,7 @@ def test_load_wells_pairs_by_name_then_by_file_name(make_las, make_dev, tmp_path
 
 def test_load_wells_reports_unmatched_survey_and_bad_file(make_las, make_dev, tmp_path):
     (tmp_path / "broken.las").write_text("мусор", encoding="cp1251")
-    (tmp_path / "notes.txt").write_text("не кароттаж", encoding="cp1251")
+    (tmp_path / "notes.txt").write_text("не каротаж", encoding="cp1251")
     wells, warn = load_wells([make_las(well="Скв-1"), make_dev(name="Скважина-9"), str(tmp_path / "broken.las"),
                                str(tmp_path / "notes.txt")])
     assert [w.name for w in wells] == ["Скв-1"] and wells[0].traj is None

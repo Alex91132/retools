@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Страница Streamlit «Корреляция скважин».
 
-Сценарий: открыть кароттаж (.las) и инклинометрию (.dev) — из папки, файлами или
+Сценарий: открыть каротаж (.las) и инклинометрию (.dev) — из папки, файлами или
 демо-примером → выбрать шкалу глубины и дорожки → отбить кровли пластов кликом по схеме
 или в таблице → скачать картинку (PNG/SVG/PDF) и отметки (JSON/CSV).
 Вариантов схемы может быть несколько: второй (другая интерпретация) рисуется пунктиром
@@ -112,7 +112,7 @@ def _source() -> None:
     st.subheader("Данные")
     c1, c2, c3 = st.columns([3, 3, 2])
     with c1.form("corr_folder_form"):               # форма: Enter в поле или кнопка открывают папку сразу
-        folder = st.text_input("Папка с кароттажем (.las) и инклинометрией (.dev)", placeholder=r"C:\скважины")
+        folder = st.text_input("Папка с каротажем (.las) и инклинометрией (.dev)", placeholder=r"C:\скважины")
         if st.form_submit_button("Открыть из папки", type="primary", use_container_width=True):
             _open_folder(folder)
     files = c2.file_uploader("или перетащите файлы сюда", type=["las", "dev"], accept_multiple_files=True,
@@ -134,7 +134,7 @@ def _source() -> None:
 def _load(paths, label: str) -> None:
     wells, warn = load_wells(paths)
     if not wells:
-        st.error("Не удалось прочитать ни одного кароттажа (.las)." + ("\n\n" + "\n".join(warn) if warn else ""))
+        st.error("Не удалось прочитать ни одного каротажа (.las)." + ("\n\n" + "\n".join(warn) if warn else ""))
         return
     _reset(wells, [Scheme("основная")], label, warn)
 
@@ -349,7 +349,7 @@ def render() -> None:
     state = st.session_state
     wells = state.get("corr_wells")
     if not wells:
-        st.info("Откройте кароттаж и инклинометрию из папки или файлами — либо посмотрите демо-пример: три "
+        st.info("Откройте каротаж и инклинометрию из папки или файлами — либо посмотрите демо-пример: три "
                 "синтетические скважины, у которых кровли известны заранее.")
         return
     st.caption(f"Данные: {state.get('corr_source', '')}")

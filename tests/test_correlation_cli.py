@@ -91,7 +91,7 @@ def test_panel_explains_bad_input(make_las, make_dev, tmp_path, capsys):
     bad = tmp_path / "плохо.las"
     bad.write_text("мусор", encoding="cp1251")
     code, out = _run(capsys, "panel", str(bad), make_dev(name="Одиночная"))
-    assert code == 1 and "не удалось прочесть ни одного кароттажа" in out and "~Curve" in out
+    assert code == 1 and "не удалось прочесть ни одного каротажа" in out and "~Curve" in out
     code, out = _run(capsys, "panel", make_las(strt=900.0), make_dev(), "--order", "Скв-2")
     assert code == 1 and "порядок скважин" in out
     code, out = _run(capsys, "panel", make_las(strt=900.0), "--range", "1000", "1000")

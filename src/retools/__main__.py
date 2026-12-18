@@ -164,7 +164,7 @@ def cmd_pvt(args):
 
 
 def _corr_panel(args) -> int:
-    """Схема картинкой из файлов кароттажа и инклинометрии."""
+    """Схема картинкой из файлов каротажа и инклинометрии."""
     import numpy as np
 
     from .correlation import build_panel, load_wells, read_schemes
@@ -173,7 +173,7 @@ def _corr_panel(args) -> int:
     try:
         wells, warn = load_wells(args.files)
         if not wells:                             # объясняем, почему пусто: сообщения о каждом файле — здесь
-            raise ValueError("не удалось прочесть ни одного кароттажа (.las)" + ("\n  " + "\n  ".join(warn) if warn else ""))
+            raise ValueError("не удалось прочесть ни одного каротажа (.las)" + ("\n  " + "\n  ".join(warn) if warn else ""))
         schemes = read_schemes(args.tops) if args.tops else []
         panel = build_panel(wells, schemes[0] if schemes else None, scale=args.scale,
                             order=[s.strip() for s in args.order.split(",") if s.strip()] if args.order else None,
@@ -186,7 +186,7 @@ def _corr_panel(args) -> int:
         return 1
     for msg in warn + panel.warnings:
         print(f"Предупреждение: {msg}")
-    print(f"{'Скважина':<20} {'KB, м':>7} {'Кароттаж MD, м':>18} {'TVD, м':>18}")
+    print(f"{'Скважина':<20} {'KB, м':>7} {'Каротаж MD, м':>18} {'TVD, м':>18}")
     for w in wells:
         a, b = w.logged
         t = w.tvd(np.array([a, b]))
@@ -320,10 +320,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pvt.add_argument("--pressure", type=float, default=110, help="давление, атм")
 
     # corr: корреляционные схемы
-    p_corr = sub.add_parser("corr", help="корреляционные схемы скважин: кароттаж LAS и инклинометрия .dev")
+    p_corr = sub.add_parser("corr", help="корреляционные схемы скважин: каротаж LAS и инклинометрия .dev")
     c_sub = p_corr.add_subparsers(dest="corr_command")
     p_cp = c_sub.add_parser("panel", help="схема картинкой: PNG, SVG или PDF")
-    p_cp.add_argument("files", nargs="+", help="файлы .las (кароттаж) и .dev (инклинометрия); пары подбираются по имени скважины")
+    p_cp.add_argument("files", nargs="+", help="файлы .las (каротаж) и .dev (инклинометрия); пары подбираются по имени скважины")
     p_cp.add_argument("--tops", help="отметки кровель: JSON или CSV (второй и следующие варианты рисуются пунктиром)")
     p_cp.add_argument("--scale", choices=("md", "tvd", "ao"), default="tvd", help="шкала глубины (по умолчанию tvd)")
     p_cp.add_argument("--order", help="скважины слева направо через запятую (по умолчанию — как заданы)")

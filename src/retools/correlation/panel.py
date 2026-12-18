@@ -404,7 +404,7 @@ def build_panel(wells: list[Well], scheme: Scheme | None = None, scale="tvd", or
     for dm in dmaps:
         warnings += dm.warnings
 
-    # --- интервал глубины: по записанным точкам кароттажа (пустые края LAS не считаются) -----
+    # --- интервал глубины: по записанным точкам каротажа (пустые края LAS не считаются) -----
     spans = []
     for w, dm in zip(wells, dmaps):
         mask = np.zeros(len(w.depth), bool)

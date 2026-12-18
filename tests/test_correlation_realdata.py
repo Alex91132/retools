@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Сверки с реальными файлами: кароттаж LAS 2.0 из «Горизонт+» и инклинометрия — экспорт Petrel .dev.
+"""Сверки с реальными файлами: каротаж LAS 2.0 из «Горизонт+» и инклинометрия — экспорт Petrel .dev.
 
 Файлы — производственные данные, в репозиторий не входят. Папка задаётся переменной окружения
 RETOOLS_CORR_DIR (как RETOOLS_BOOK в test_gtm_io.py); без неё тесты пропускаются — в CI их нет.
@@ -16,7 +16,7 @@ from retools.correlation.io import read_dev, read_las
 from retools.correlation.trajectory import Trajectory, min_curvature
 
 DATA = os.environ.get("RETOOLS_CORR_DIR", "")
-pytestmark = pytest.mark.skipif(not os.path.isdir(DATA), reason="файлы кароттажа и инклинометрии недоступны")
+pytestmark = pytest.mark.skipif(not os.path.isdir(DATA), reason="файлы каротажа и инклинометрии недоступны")
 
 SURVEY = {                         # по инклинометрии: точки, забой, альтитуда, отходление, наклон и интенсивность
     "Опорная1": dict(n=290, td=2889.0, kb=105.54, tvd=2606.78, depart=960.06, incl=(39.70, 2220.0), dls=(7.13, 2720.0),
@@ -24,7 +24,7 @@ SURVEY = {                         # по инклинометрии: точки
     "Опорная2": dict(n=454, td=4529.0, kb=112.60, tvd=2658.78, depart=3405.25, incl=(71.80, 3540.0), dls=(5.29, 4290.0),
                      md2500=4329.031),
 }
-LOGGED = {                         # записанный интервал кароттажа: MD (верх, низ) и TVD на его границах
+LOGGED = {                         # записанный интервал каротажа: MD (верх, низ) и TVD на его границах
     "Опорная1": (2644.0, 2855.0, 2370.52, 2572.97),
     "Опорная2": (4299.0, 4507.0, 2479.07, 2640.52),
 }
@@ -93,7 +93,7 @@ def test_las_curves_and_nulls():
 
 
 def test_wells_pair_survey_and_tvd_at_logging_edges():
-    """Пары «кароттаж — инклинометрия» подобраны по имени; TVD на границах записи совпадает с ручной сверкой;
+    """Пары «каротаж — инклинометрия» подобраны по имени; TVD на границах записи совпадает с ручной сверкой;
     АО = TVD − KB (вниз — меньше)."""
     wells, warn = load_wells(_files(".las") + _files(".dev"))
     assert warn == [] and {w.name for w in wells} == set(LOGGED)
