@@ -3,9 +3,10 @@
 
 Сценарий: открыть каротаж (.las) и инклинометрию (.dev) — из папки, файлами или
 демо-примером → выбрать шкалу глубины и дорожки → отбить кровли пластов кликом по схеме
-или в таблице → скачать картинку (PNG/SVG/PDF) и отметки (JSON/CSV).
-Вариантов схемы может быть несколько: второй (другая интерпретация) рисуется пунктиром
-поверх основного.
+или в таблице → сопоставить скважины по кривой и перенести кровли (черновик) → сравнить
+пласты и варианты схемы → скачать картинку (PNG/SVG/PDF), отметки (JSON/CSV) и книгу Excel.
+Вариантов схемы может быть несколько: второй (другая интерпретация или перенесённые
+сопоставлением кровли) рисуется пунктиром поверх основного, пока его не примут.
 """
 from __future__ import annotations
 
@@ -17,15 +18,24 @@ import pandas as pd
 import streamlit as st
 
 from . import ui_theme
-from .correlation import (ROLES, ROLE_NAME, ROLE_TITLE, Panel, Scheme, Top, build_panel, demo_tops, demo_wells, load_wells,
-                          read_schemes, scheme_csv, schemes_json)
+from .correlation import (ROLES, ROLE_NAME, ROLE_TITLE, Panel, Scheme, Top, accept_variant, build_panel, common_curves,
+                          compare_rows, correlation_xlsx, corr_text, demo_tops, demo_wells, difference_rows, layer_columns,
+                          layer_rows, load_wells, read_schemes, run_matching, scheme_csv, schemes_json, transferred_scheme)
+from .correlation.layers import COMPARE_COLUMNS, DIFF_COLUMNS
 from .correlation.panel import DepthMap, DepthScale, default_tracks
 from .correlation.render_mpl import image_bytes, scale_to_mm
 from .correlation.render_plotly import figure as panel_figure
-from .correlation.render_plotly import pick_from_selection, survey_figure
+from .correlation.render_plotly import match_figure, pick_from_selection, survey_figure
 
 SCALE_KINDS = {"TVD (вертикальная)": "tvd", "MD (по стволу)": "md", "АО (абсолютные отметки)": "ao",
                "по кровле пласта — подвес": "hang", "пропорционально двум кровлям": "prop"}
+MATCH_DOMAINS = {"по TVD (вертикали)": "tvd", "по MD (стволу)": "md"}
+PAGE_NAMES = {"Кровля MD, м": "Кровля, м", "Подошва MD, м": "Подошва, м",             # на странице заголовки короче:
+              "Мощность MD, м": "Мощн. MD, м", "Мощность TVD, м": "Мощн. TVD, м",      # таблица помещается по ширине;
+              "Мощность TVD A, м": "Мощн. TVD A", "Мощность TVD B, м": "Мощн. TVD B",  # в книге Excel и CSV — полные
+              "Δ мощности TVD, м": "Δ мощн. TVD", "Δ мощности MD, м": "Δ мощн. MD",
+              "Δ кровли TVD, м": "Δ кровли, м", "Кажущийся наклон, °": "Наклон, °"}
+LINK_STEP = 5.0                                  # линии связи на схеме — через столько метров
 SHEETS = ("1:200", "1:500", "1:1000", "высота 24 см")
 NONE = "—"
 TOP_COLUMNS = ["Пласт", "Скважина", "MD, м"]
@@ -91,6 +101,8 @@ def _reset(wells, schemes, source: str, warn: list[str]) -> None:
     state.corr_tracks = sorted({r for w in wells for r in w.roles}, key=list(ROLES).index)
     state.corr_ver = state.get("corr_ver", 0) + 1
     state.corr_tops_ver = state.get("corr_tops_ver", 0) + 1
+    state.corr_matchings = []                      # результаты сопоставления — к прежним скважинам, не к этим
+    state.pop("corr_m_pick", None)
 
 
 def _open_folder(folder: str) -> None:
@@ -217,7 +229,7 @@ def _settings(wells, scheme) -> dict:
 
 
 def _tops(wells) -> Scheme:
-    """Режим отбивки, таблица кровель и наложенные варианты; возвращает основной вариант схемы."""
+    """Режим отбивки и таблица кровель; возвращает основной вариант схемы."""
     state = st.session_state
     scheme = state.corr_schemes[0]
     st.markdown("**Отметки кровлей**")
@@ -226,9 +238,12 @@ def _tops(wells) -> Scheme:
     state.corr_marker = c2.text_input("Пласт для новой отбивки", value=state.get("corr_marker", ""),
                                       placeholder="например: кровля Ю1", key="corr_marker_input")
     if mode == "отбивка кликом":
+        marker = (state.get("corr_marker") or "").strip()
         st.caption("Щёлкните по колонке глубины скважины или по её кривой — кровля встанет на глубине щелчка "
-                   "(с шагом 0,25 м). Если эта кровля в скважине уже отбита — перенесётся. Точнее правьте число в таблице.")
-    st.caption("Глубины правятся прямо в таблице; строку можно добавить («+» внизу) и удалить.")
+                   "(с шагом 0,25 м). Если эта кровля в скважине уже отбита — перенесётся. Точнее правьте число в таблице. "
+                   + (f"Сейчас отбивается: **«{marker}»**." if marker else "Пласт для новой отбивки ещё не указан."))
+    st.caption("Глубины правятся прямо в таблице; строку можно добавить («+» внизу) и удалить. Перенесённые "
+               "сопоставлением кровли сначала попадают в отдельный вариант — вкладка «Варианты».")
     frame = pd.DataFrame(scheme.table(), columns=TOP_COLUMNS)
     edited = st.data_editor(frame, num_rows="dynamic", use_container_width=True, hide_index=True,
                             key=f"corr_tops_{state.get('corr_tops_ver', 0)}",
@@ -239,31 +254,26 @@ def _tops(wells) -> Scheme:
     new.name = scheme.name
     if _sig(new) != _sig(scheme):
         state.corr_schemes[0] = scheme = new
-    st.markdown("**Наложить вариант схемы** — вторая интерпретация рисуется пунктиром")
-    up = st.file_uploader("Файл отметок (JSON или CSV)", type=["json", "csv"], key="corr_tops_file")
-    if up is not None and up.name != state.get("corr_tops_file_seen"):
-        try:
-            extra = read_schemes(up.getvalue())
-        except (ValueError, KeyError) as e:
-            st.error(f"не удалось прочитать файл отметок: {e}")
-        else:
-            old = [s for s in state.corr_schemes[1:] if s.name not in {x.name for x in extra}]
-            state.corr_schemes = [scheme] + old + extra
-            state.corr_tops_file_seen = up.name
-            state.corr_ver = state.get("corr_ver", 0) + 1
-    for i, s in enumerate(state.corr_schemes[1:]):
-        c1, c2 = st.columns([4, 1])
-        c1.caption(f"«{s.name}» — {len(s.tops)} отбивок")
-        if c2.button("Убрать", key=f"corr_var_off_{i}", use_container_width=True):
-            state.corr_schemes = [scheme] + [x for j, x in enumerate(state.corr_schemes[1:]) if j != i]
-            state.corr_ver = state.get("corr_ver", 0) + 1
     return scheme
+
+
+def _link_pairs(wells, state=None) -> list[tuple[str, str, list[tuple[float, float]]]]:
+    """Линии связи для схемы — результаты сопоставления, у которых включён переключатель
+    (состояние можно передать — так функцию проверяют вне прогона страницы)."""
+    state = st.session_state if state is None else state
+    by_name = {w.name: w for w in wells}
+    out = []
+    for m in state.get("corr_matchings", []):
+        if state.get(f"corr_m_links_{m.uid}") and m.match.source in by_name and m.match.target in by_name:
+            out.append((m.match.source, m.match.target,
+                        m.md_links(by_name[m.match.source], by_name[m.match.target], LINK_STEP)))
+    return out
 
 
 def _panel_of(wells, scheme, cfg: dict) -> Panel:
     return build_panel(wells, scheme, scale=cfg["scale"], order=cfg["order"], depth_range=cfg["depth_range"],
                        spacing=cfg["spacing"], tracks=cfg["tracks"], show_traj=cfg["show_traj"],
-                       variants=[(s, "") for s in st.session_state.corr_schemes[1:]])
+                       variants=[(s, "") for s in st.session_state.corr_schemes[1:]], links=_link_pairs(wells))
 
 
 def _panel(wells, scheme, cfg: dict) -> None:
@@ -294,24 +304,202 @@ def _panel(wells, scheme, cfg: dict) -> None:
 
 
 def _survey(wells) -> None:
-    with st.expander("Инклинометрия: проверка и ствол"):
-        rows = []
-        for w in wells:
-            st.markdown(f"**{w.name}**")
-            if w.traj is None:
-                st.info(f"{w.name}: инклинометрии нет — скважина считается вертикальной (TVD = MD)")
-                continue
-            t = w.traj
-            for msg in t.notes:
-                st.caption(msg)
-            for msg in t.check():
-                if msg not in t.notes:
-                    st.warning(msg)
-            st.plotly_chart(ui_theme.style(survey_figure(t, w.name), height=330, legend=False), use_container_width=True,
-                            key=f"corr_traj_{w.name}", config={"displaylogo": False})
-            rows += [{"Скважина": w.name, **r} for r in t.rows()]
-        if rows:
-            st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True, height=240, key="corr_survey_table")
+    """Вкладка «Инклинометрия»: проверка и ствол."""
+    rows = []
+    for w in wells:
+        st.markdown(f"**{w.name}**")
+        if w.traj is None:
+            st.info(f"{w.name}: инклинометрии нет — скважина считается вертикальной (TVD = MD)")
+            continue
+        t = w.traj
+        for msg in t.notes:
+            st.caption(msg)
+        for msg in t.check():
+            if msg not in t.notes:
+                st.warning(msg)
+        st.plotly_chart(ui_theme.style(survey_figure(t, w.name), height=330, legend=False), use_container_width=True,
+                        key=f"corr_traj_{w.name}", config={"displaylogo": False})
+        rows += [{"Скважина": w.name, **r} for r in t.rows()]
+    if rows:
+        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True, height=240, key="corr_survey_table")
+
+
+def _blank(frame: pd.DataFrame) -> pd.DataFrame:
+    """Для показа на странице: пустые ячейки остаются пустыми, а не «nan»."""
+    return frame.astype(object).where(pd.notna(frame), None)
+
+
+def _number_formats(columns, fmt: str) -> dict:
+    """Настройка столбцов: числа — с заданным числом знаков после запятой."""
+    return {c: st.column_config.NumberColumn(format=fmt) for c in columns}
+
+
+def _matching(wells, scheme) -> None:
+    """Вкладка «Сопоставление»: параметры, результат с оценкой, перенос кровель в вариант «авто»."""
+    state = st.session_state
+    by_name = {w.name: w for w in wells}
+    st.markdown("**Автосопоставление двух скважин по кривой**")
+    st.caption("Источник — скважина, где кровли уже отбиты; цель — куда их перенести. Наклонные скважины "
+               "сопоставляйте по TVD: по MD одна и та же кровля в них разнесена на сотни метров.")
+    if len(wells) < 2:
+        st.info("Для сопоставления нужны хотя бы две скважины.")
+        return
+    c1, c2, c3 = st.columns([3, 3, 3])
+    src = c1.selectbox("Скважина-источник", list(by_name), key="corr_m_src")
+    tgt = c2.selectbox("Скважина-цель", [n for n in by_name if n != src], key="corr_m_tgt")
+    curves = dict(common_curves(by_name[src], by_name[tgt]))
+    if not curves:
+        st.warning(f"у скважин «{src}» и «{tgt}» нет общей кривой — сопоставлять не по чему")
+        return
+    role = c3.selectbox("Кривая", list(curves), format_func=lambda k, l=curves: l[k], key="corr_m_role")
+    c1, c2, c3, c4 = st.columns([3, 2, 2, 2])
+    domain = MATCH_DOMAINS[c1.selectbox("Сопоставлять", list(MATCH_DOMAINS), key="corr_m_domain")]
+    max_shift = c2.number_input("Предел сдвига, м", 0.0, 1000.0, 50.0, 10.0, key="corr_m_max_shift",
+                                help="Насколько далеко искать соответствие — не меньше ожидаемого сдвига разреза")
+    band = c3.number_input("Полоса деформации, м", 0.0, 200.0, 10.0, 5.0, key="corr_m_band",
+                           help="Насколько соответствие может отойти от постоянного сдвига")
+    window = c4.number_input("Окно оценки кровли, м", 2.0, 100.0, 10.0, 2.0, key="corr_m_window",
+                             help="Корреляция кривых у кровли считается по окну ±половина этой величины")
+    with st.expander("Ещё параметры"):
+        s1, s2 = st.columns(2)
+        smooth = s1.number_input("Сглаживание, м", 0.0, 20.0, 1.0, 0.5, key="corr_m_smooth",
+                                 help="Скользящее среднее перед сопоставлением — убирает шум каротажа")
+        penalty = s2.number_input("Плата за деформацию", 0.0, 5.0, 1.0, 0.5, key="corr_m_penalty",
+                                  help="0 — свободная деформация; чем больше, тем сильнее соответствие держится "
+                                       "постоянного сдвига")
+    if st.button("Сопоставить", type="primary", key="corr_m_run"):
+        try:
+            with st.spinner("Сопоставляю кривые…"):
+                m = run_matching(by_name[src], by_name[tgt], scheme, role, domain, None, max_shift, band, window,
+                                 smooth, penalty)
+        except ValueError as e:
+            st.error(str(e))
+        else:
+            state.corr_matchings = [m] + [x for x in state.get("corr_matchings", []) if x.uid != m.uid][:11]
+            state.corr_m_pick = 0                          # показать новое; список результатов строится ниже
+    results = state.get("corr_matchings", [])
+    if not results:
+        st.info("Выберите скважины и нажмите «Сопоставить».")
+        return
+    pick = st.selectbox("Результат", range(len(results)), key="corr_m_pick",
+                        format_func=lambda i, r=results: f"{r[i].title} · r = {r[i].match.corr_warp:.3f}")
+    m = results[min(int(pick), len(results) - 1)]
+    mt = m.match
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Постоянный сдвиг, м", f"{mt.shift:+.1f}",
+              help="Положительный — в целевой скважине эта часть разреза залегает глубже")
+    c2.metric("Корреляция: без сдвига", corr_text(mt.corr_before))
+    c3.metric("после сдвига", f"{mt.corr_shift:.3f}")
+    c4.metric("после деформации", f"{mt.corr_warp:.3f}")
+    st.caption(f"Интервал сопоставления: {mt.depth_title} {mt.lo:.1f}–{mt.hi:.1f} м; деформация отходит от постоянного "
+               f"сдвига не более чем на {mt.warp:.1f} м. Слева кривая-источник, в середине цель как записана — с линиями "
+               "связи по найденному соответствию, справа цель после деформации: сравните её форму с источником.")
+    for note in mt.notes:
+        st.warning(note)
+    st.plotly_chart(match_figure(mt), use_container_width=True, key=f"corr_m_fig_{m.uid}", config={"displaylogo": False})
+    st.caption("Сопоставление — черновик: алгоритм находит наилучшее из возможных соответствий кривых, а не доказанную "
+               "корреляцию. Перенесённые кровли попадают в отдельный вариант с источником «авто» и ничего не меняют "
+               "в основном — утверждает их человек.")
+    st.markdown("**Перенесённые кровли**")
+    if m.transfers:
+        table = _blank(pd.DataFrame(m.table()))
+        st.dataframe(table, hide_index=True, use_container_width=True, key=f"corr_m_table_{m.uid}",
+                     column_config={**_number_formats([c for c in table.columns if c not in ("Пласт", "Примечание", "Качество (r)")], "%.1f"),
+                                    "Качество (r)": st.column_config.NumberColumn(format="%.3f")})
+        if len(m.moved) < len(m.transfers):
+            st.caption("«не перенесена» — кровля вне записи каротажа целевой скважины: продолжать деформацию туда "
+                       "не на чем.")
+    else:
+        st.info(f"В скважине «{mt.source}» нет отбивок — переносить нечего. Отбейте кровли в источнике и нажмите "
+                "«Сопоставить» ещё раз.")
+    name = f"авто: {mt.source} → {mt.target}"
+    exists = any(s.name == name for s in state.corr_schemes[1:])
+    c1, c2, c3 = st.columns([3, 3, 2])
+    if c1.button("Обновить вариант «{0}»".format(name) if exists else "Добавить вариант «{0}»".format(name),
+                 disabled=not m.moved, key="corr_m_add",
+                 help="Перенесённые кровли рисуются на схеме пунктиром; принять их можно во вкладке «Варианты»"):
+        state.corr_schemes = ([state.corr_schemes[0]] + [s for s in state.corr_schemes[1:] if s.name != name]
+                              + [transferred_scheme(m.transfers, state.corr_schemes[0].markers, name)])
+        st.toast(f"Вариант «{name}» добавлен: {len(m.moved)} кровлей — сравнение во вкладке «Варианты»")
+        st.rerun()                                         # схема выше нарисована без варианта
+    c2.toggle("Линии связи на схеме", key=f"corr_m_links_{m.uid}",
+              help=f"Пунктир между скважинами: соответствие глубин по кривой через {LINK_STEP:g} м")
+    if c3.button("Убрать результат", key="corr_m_drop"):
+        state.corr_matchings = [x for x in results if x is not m]
+        st.rerun()
+
+
+def _layers(wells, scheme) -> None:
+    """Вкладка «Пласты»: интервалы между кровлями со статистиками и сравнение скважин по парам."""
+    state = st.session_state
+    by_name = {w.name: w for w in wells}
+    order = [n for n in state.get("corr_order", []) if n in by_name] or list(by_name)
+    ordered = [by_name[n] for n in order] + [w for w in wells if w.name not in order]     # как на схеме, слева направо
+    gr_cut = state.get("corr_gr_cut") or None
+    rows = layer_rows(ordered, scheme, gr_cut)
+    st.markdown("**Пласты** — интервалы между соседними кровлями в скважине")
+    if not rows:
+        st.info("Пласт считается между двумя кровлями одной скважины. Отбейте хотя бы две кровли — кликом по схеме "
+                "или в таблице справа.")
+        return
+    layers = _blank(pd.DataFrame(rows, columns=layer_columns(wells, gr_cut)).rename(columns=PAGE_NAMES))
+    st.dataframe(layers, hide_index=True, use_container_width=True, key="corr_layers",
+                 column_config={**_number_formats([c for c in layers.columns if c not in ("Пласт", "Скважина") and "медиана" not in c], "%.1f"),
+                                **_number_formats([c for c in layers.columns if "медиана" in c], "%.3f")})
+    st.caption("Глубины и мощности — в метрах, ГК — API; «Коллектор» — доля точек ГК ниже отсечки из боковой панели"
+               + ("" if gr_cut is not None else " (сейчас отсечка не задана — столбца нет)")
+               + "; медианы УЭС, НК, ПЛ, АК и ПС — по точкам каротажа внутри пласта.")
+    st.markdown("**Сравнение скважин** — по парам слева направо")
+    compare = _blank(pd.DataFrame(compare_rows(ordered, scheme, rows), columns=COMPARE_COLUMNS).rename(columns=PAGE_NAMES))
+    st.dataframe(compare, hide_index=True, use_container_width=True, key="corr_compare",
+                 column_config={"Расстояние, м": st.column_config.NumberColumn(format="%d"),
+                                **_number_formats([c for c in compare.columns if c not in ("Пласт", "Скважина A", "Скважина B", "Расстояние, м")], "%.2f")})
+    st.caption("A и B — скважины пары; Δ — разница (B − A): мощности по вертикали и по стволу, глубина кровли. «Наклон» — "
+               "кажущийся наклон кровли: подъём на расстояние между скважинами вдоль линии разреза (от первой к последней), "
+               "в градусах; это наклон линии между двумя точками, а не элемент структурной карты. Положительный — кровля "
+               "залегает глубже в скважине B. Без координат устьев расстояние и наклон не считаются.")
+
+
+def _variants(wells, scheme) -> None:
+    """Вкладка «Варианты»: наложение из файла, расхождения с основным, принятие в основной."""
+    state = st.session_state
+    st.markdown("**Наложить вариант схемы** — вторая интерпретация (файл отметок) рисуется на схеме пунктиром; "
+                "кровли, перенесённые сопоставлением, попадают сюда из вкладки «Сопоставление»")
+    up = st.file_uploader("Файл отметок (JSON или CSV)", type=["json", "csv"], key="corr_tops_file")
+    if up is not None and up.name != state.get("corr_tops_file_seen"):
+        try:
+            extra = read_schemes(up.getvalue())
+        except (ValueError, KeyError) as e:
+            st.error(f"не удалось прочитать файл отметок: {e}")
+        else:
+            old = [s for s in state.corr_schemes[1:] if s.name not in {x.name for x in extra}]
+            state.corr_schemes = [scheme] + old + extra
+            state.corr_tops_file_seen = up.name
+            st.rerun()                                         # схема выше нарисована без нового варианта
+    variants = state.corr_schemes[1:]
+    st.markdown("**Расхождения с основным вариантом**")
+    rows = difference_rows(scheme, variants)
+    if rows:
+        table = _blank(pd.DataFrame(rows, columns=DIFF_COLUMNS))
+        st.dataframe(table, hide_index=True, use_container_width=True, key="corr_diff",
+                     column_config=_number_formats([c for c in table.columns if c.endswith("м")], "%.2f"))
+        st.caption("«Вариант ниже» или «выше» — кровля в варианте на столько метров глубже или выше, чем в основном; "
+                   "«нет в основном» — в основном варианте этой кровли в скважине нет.")
+    else:
+        st.info("Вариантов нет: загрузите файл отметок или перенесите кровли во вкладке «Сопоставление».")
+    for i, s in enumerate(variants):
+        c1, c2, c3 = st.columns([5, 1.7, 1])
+        c1.caption(f"«{s.name}» — {len(s.tops)} отбивок: " + ", ".join(dict.fromkeys(t.well for t in s.tops)))
+        if c2.button("Принять в основной", key=f"corr_var_ok_{i}", use_container_width=True,
+                     help="Кровли варианта заменят отбивки того же пласта в тех же скважинах и добавят недостающие; "
+                          "вариант снимается со схемы"):
+            state.corr_schemes = [accept_variant(scheme, s)] + [x for j, x in enumerate(variants) if j != i]
+            state.corr_tops_ver = state.get("corr_tops_ver", 0) + 1     # таблица кровлей — уже с принятыми
+            st.toast(f"Вариант «{s.name}» принят: {len(s.tops)} кровлей в основном варианте")
+            st.rerun()
+        if c3.button("Убрать", key=f"corr_var_off_{i}", use_container_width=True):
+            state.corr_schemes = [scheme] + [x for j, x in enumerate(variants) if j != i]
+            st.rerun()
 
 
 @st.cache_data(show_spinner="Готовлю картинки схемы…", max_entries=32)
@@ -320,27 +508,47 @@ def _image(panel: Panel, fmt: str, **kw) -> bytes:
     return image_bytes(panel, fmt, **kw)
 
 
+def _book(wells, schemes, gr_cut, matchings) -> bytes:
+    """Книга Excel по схеме; пересчитывается, только когда отметки, роли кривых или результаты изменились."""
+    state = st.session_state
+    sig = (schemes_json(schemes), gr_cut, tuple((w.name, tuple(sorted(w.roles.items()))) for w in wells),
+           tuple((m.uid, m.match.shift, m.match.corr_warp) for m in matchings))
+    if state.get("corr_book_sig") != sig:
+        state.corr_book = correlation_xlsx(wells, schemes, gr_cut, matchings)
+        state.corr_book_sig = sig
+    return state.corr_book
+
+
 def _downloads(wells, scheme, cfg: dict) -> None:
+    """Вкладка «Скачать»: картинка листа, отметки, книга Excel."""
+    state = st.session_state
     panel = _panel_of(wells, scheme, cfg)
-    with st.expander("Скачать"):
-        sheet = st.selectbox("Вертикальный масштаб листа", SHEETS, index=SHEETS.index("1:500"), key="corr_sheet_scale")
-        kw = {"scale": sheet, "dpi": 100} if ":" in sheet else {"dpi": 200}   # масштабный лист большой — 100 dpi хватает
-        note = (f"масштаб {sheet}: 1 см листа — {10 / scale_to_mm(sheet):g} м по вертикали;" if ":" in sheet
-                else "высота листа 24 см;")
-        c1, c2, c3 = st.columns(3)
-        c1.download_button("Картинка PNG", _image(panel, "png", **kw), "корреляционная_схема.png", "image/png",
-                           use_container_width=True, key="corr_dl_png")
-        c2.download_button("Схема SVG", _image(panel, "svg", **kw), "корреляционная_схема.svg", "image/svg+xml",
-                           use_container_width=True, key="corr_dl_svg")
-        c3.download_button("Схема PDF", _image(panel, "pdf", **kw), "корреляционная_схема.pdf", "application/pdf",
-                           use_container_width=True, key="corr_dl_pdf")
-        c1, c2 = st.columns(2)
-        c1.download_button("Отметки JSON (все варианты)", schemes_json(st.session_state.corr_schemes), "отметки.json",
-                           "application/json", use_container_width=True, key="corr_dl_json")
-        c2.download_button("Отметки CSV (основной вариант)", scheme_csv(scheme), "отметки.csv",
-                           "text/csv; charset=utf-8", use_container_width=True, key="corr_dl_csv")
-        st.caption(f"{note} ширина дорожки 4 см. SVG и PDF — векторные: в отчёт вставляются без потери качества; "
-                   "PNG при печати «в натуральную величину» сохраняет масштаб.")
+    sheet = st.selectbox("Вертикальный масштаб листа", SHEETS, index=SHEETS.index("1:500"), key="corr_sheet_scale")
+    kw = {"scale": sheet, "dpi": 100} if ":" in sheet else {"dpi": 200}       # масштабный лист большой — 100 dpi хватает
+    note = (f"масштаб {sheet}: 1 см листа — {10 / scale_to_mm(sheet):g} м по вертикали;" if ":" in sheet
+            else "высота листа 24 см;")
+    c1, c2, c3 = st.columns(3)
+    c1.download_button("Картинка PNG", _image(panel, "png", **kw), "корреляционная_схема.png", "image/png",
+                       use_container_width=True, key="corr_dl_png")
+    c2.download_button("Схема SVG", _image(panel, "svg", **kw), "корреляционная_схема.svg", "image/svg+xml",
+                       use_container_width=True, key="corr_dl_svg")
+    c3.download_button("Схема PDF", _image(panel, "pdf", **kw), "корреляционная_схема.pdf", "application/pdf",
+                       use_container_width=True, key="corr_dl_pdf")
+    st.caption(f"{note} ширина дорожки 4 см. SVG и PDF — векторные: в отчёт вставляются без потери качества; "
+               "PNG при печати «в натуральную величину» сохраняет масштаб.")
+    st.markdown("**Отметки и таблицы**")
+    c1, c2, c3 = st.columns(3)
+    c1.download_button("Отметки JSON (все варианты)", schemes_json(state.corr_schemes), "отметки.json",
+                       "application/json", use_container_width=True, key="corr_dl_json")
+    c2.download_button("Отметки CSV (основной вариант)", scheme_csv(scheme), "отметки.csv",
+                       "text/csv; charset=utf-8", use_container_width=True, key="corr_dl_csv")
+    c3.download_button("Книга Excel",
+                       _book(wells, state.corr_schemes, state.get("corr_gr_cut") or None, state.get("corr_matchings", [])),
+                       "корреляционная_схема.xlsx",
+                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                       use_container_width=True, key="corr_dl_xlsx")
+    st.caption("Книга Excel: листы «Отметки», «Пласты», «Сравнение», «Варианты», «Сопоставление», «Инклинометрия» и "
+               "«Скважины» — пустые листы не создаются.")
 
 
 def render() -> None:
@@ -359,15 +567,23 @@ def render() -> None:
         for msg in w.notes:
             st.caption(f"{w.name}: {msg}")
     _roles(wells)
-    c_chart, c_tops = st.columns([5, 2.3], gap="medium")       # таблица кровлей — рядом со схемой, видно при отбивке;
-    # уже — и колонка «MD» в таблице не помещается
+    c_chart, c_tops = st.columns([5, 2.3], gap="medium")       # таблица кровлей — рядом со схемой, видна при отбивке
     with c_tops:
         scheme = _tops(wells)
     cfg = _settings(wells, scheme)
     with c_chart:
         _panel(wells, scheme, cfg)
-    _survey(wells)
-    _downloads(wells, scheme, cfg)
+    t_match, t_layers, t_var, t_survey, t_files = st.tabs(["Сопоставление", "Пласты", "Варианты", "Инклинометрия", "Скачать"])
+    with t_match:
+        _matching(wells, scheme)
+    with t_layers:
+        _layers(wells, scheme)
+    with t_var:
+        _variants(wells, scheme)
+    with t_survey:
+        _survey(wells)
+    with t_files:
+        _downloads(wells, scheme, cfg)
 
 
 __all__ = ["apply_pick", "render", "scheme_from_rows"]
