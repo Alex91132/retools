@@ -125,16 +125,27 @@ def test_depth_range_and_variants(demo):
     q = build_panel(wells, truth, variants=[(var, "")])
     dashed = [ln for ln in q.lines if ln.dash]
     assert len(dashed) == 1 and dashed[0].meta["name"] == "Ю2 кровля" and dashed[0].color != TOP_COLOR
+    assert dashed[0].u.tolist() == pytest.approx([p.wells[0].u0, p.wells[0].u1, p.wells[1].u0, p.wells[1].u1])
+    assert np.diff(dashed[0].d)[0] == 0 and np.diff(dashed[0].d)[2] == 0        # вариант — так же горизонтален в скважинах
     assert [t.text for t in q.texts].count("Ю2 кровля") == 1              # подпись пласта не дублируется
     assert [t.text for t in q.texts if t.bold] == ["Ю2 кровля", "Ю1 кровля", "Прослой А кровля", "Ю1 подошва"]
 
 
 def test_top_line_runs_through_wells_in_order(demo):
-    """Линия кровли идёт от левого края первой скважины через правые края остальных, с подписью пласта."""
-    _, _, p = demo
+    """Линия кровли в каждой скважине горизонтальна на глубине отбивки — от левого края колонок до правого, —
+    а наклонной бывает только в промежутке между скважинами; без отбивки в средней скважине идёт напрямую."""
+    _, truth, p = demo
+    a, b, c = p.wells
     ln = next(x for x in p.lines if (x.meta or {}).get("name") == "Ю1 подошва")
-    assert ln.u.tolist() == pytest.approx([p.wells[0].u0, p.wells[0].u1, p.wells[1].u1, p.wells[2].u1])
-    assert np.all(np.diff(ln.d) >= 0) and np.all(np.diff(ln.d)[1:] > 0)         # пласты погружаются вдоль разреза
+    assert ln.u.tolist() == pytest.approx([a.u0, a.u1, b.u0, b.u1, c.u0, c.u1])
+    step = np.diff(ln.d)
+    assert np.all(step[0::2] == 0) and np.all(step[1::2] > 0)     # внутри скважины горизонтальна; пласты погружаются вдоль разреза
+    md = [truth.picks(w.name, "Ю1 подошва")[0].md for w in (a, b, c)]
+    assert ln.meta["md"].tolist() == pytest.approx([m for m in md for _ in range(2)])   # наведение знает MD на обоих краях
+    skip = build_panel(demo[0], Scheme("без средней", ["Ю1 подошва"], [t for t in truth.tops if t.well != b.name]))
+    (ln2,) = [x for x in skip.lines if (x.meta or {}).get("name") == "Ю1 подошва"]
+    assert ln2.u.tolist() == pytest.approx([a.u0, a.u1, c.u0, c.u1]) and ln2.d.tolist() == pytest.approx(
+        [ln.d[0], ln.d[0], ln.d[4], ln.d[4]])
     label = next(t for t in p.texts if t.text == "Ю1 подошва")
     assert label.anchor == "left" and label.color == TOP_COLOR and label.bold and label.lift and label.halo
     assert label.u == pytest.approx(p.wells[0].u_traj[1] + 0.05)        # за колонками глубины и ствола — их не задевает
