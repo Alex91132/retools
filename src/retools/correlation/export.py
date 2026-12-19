@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """Книга Excel по корреляционной схеме — в памяти через openpyxl, как report.py.
 
-Листы: Отметки (все варианты), Пласты, Сравнение (пары скважин), Варианты (расхождения с основным),
-Сопоставление (перенесённые кровли с оценкой), Инклинометрия, Скважины. Пустые листы не создаются.
+Листы: РИГИС (если переданы строки — таблица для страницы «Подбор компоновки»), Отметки (все варианты),
+Пласты, Сравнение (пары скважин), Варианты (расхождения с основным), Сопоставление (перенесённые кровли
+с оценкой), Инклинометрия, Скважины. Пустые листы не создаются.
 """
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import io
 import math
 
 from .layers import COMPARE_COLUMNS, DIFF_COLUMNS, compare_rows, difference_rows, layer_columns, layer_rows
+from .petro import RIGIS_COLUMNS
 
 TOPS_COLUMNS = ["Вариант", "Пласт", "Скважина", "MD, м", "TVD, м", "Источник"]
 SUMMARY_COLUMNS = ["Скважина-источник", "Скважина-цель", "Кривая", "Шкала", "Сдвиг, м", "Корреляция до",
@@ -61,15 +63,31 @@ def match_rows(matchings) -> list[dict]:
     return out
 
 
-def correlation_xlsx(wells, schemes, gr_cut: float | None = None, matchings=()) -> bytes:
+def rigis_xlsx(rows: list[dict]) -> bytes:
+    """Книга из одного листа «РИГИС» — её читает страница «Подбор компоновки» (rigis_io.read_rigis_table)."""
+    import openpyxl
+    from openpyxl.styles import Font
+
+    wb = openpyxl.Workbook()
+    wb.remove(wb.active)
+    _sheet(wb, "РИГИС", RIGIS_COLUMNS, list(rows), Font(bold=True))
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def correlation_xlsx(wells, schemes, gr_cut: float | None = None, matchings=(), rigis=()) -> bytes:
     """Книга по схеме: wells — скважины, schemes — варианты (первый основной), gr_cut — отсечка ГК
-    для доли коллектора, matchings — результаты сопоставления (Matching)."""
+    для доли коллектора, matchings — результаты сопоставления (Matching), rigis — строки таблицы
+    РИГИС (petro.rigis_rows) — лист «РИГИС» идёт первым."""
     import openpyxl
     from openpyxl.styles import Font
 
     wb = openpyxl.Workbook()
     wb.remove(wb.active)
     bold = Font(bold=True)
+    if rigis:
+        _sheet(wb, "РИГИС", RIGIS_COLUMNS, list(rigis), bold)
     by_name = {w.name: w for w in wells}
     tops = []
     for s in schemes:
@@ -97,4 +115,4 @@ def correlation_xlsx(wells, schemes, gr_cut: float | None = None, matchings=()) 
     return buf.getvalue()
 
 
-__all__ = ["MATCH_COLUMNS", "TOPS_COLUMNS", "correlation_xlsx", "match_rows", "rows_csv"]
+__all__ = ["MATCH_COLUMNS", "TOPS_COLUMNS", "correlation_xlsx", "match_rows", "rigis_xlsx", "rows_csv"]

@@ -120,6 +120,9 @@ def figure(panel: Panel, pick_mode: bool = False, px_per_m: float = 3.2, title: 
     for t in panel.footers:
         ann.append(dict(x=t.u, y=0.0, xref="x", yref="paper", text=t.text, showarrow=False,
                         font=dict(size=t.size, color=t.color), xanchor=t.anchor, yanchor="top", yshift=-3))
+    for i, line in enumerate(panel.notes):        # легенда — строками под шкалами, от левого края схемы
+        ann.append(dict(x=0, y=0, xref="paper", yref="paper", text=line, showarrow=False,
+                        font=dict(size=9, color="#555555"), xanchor="left", yanchor="top", yshift=-19 - 14 * i))
     fig.update_layout(annotations=ann)
     return fig
 
