@@ -360,21 +360,22 @@ def _tick_anchor(u: float, u0: float, u1: float) -> str:
 
 def _top_lines(p_wells: list[WellFrame], scheme: Scheme, color: str, dash: str | None, label: bool,
                lines: list, texts: list) -> None:
-    """Линии кровель: через отбивки по порядку скважин, с подписью пласта у первой отбивки."""
+    """Линии кровель: в каждой скважине горизонтальна на глубине отбивки — от левого края колонок до правого, —
+    а между скважинами идёт прямо от правого края одной до левого края следующей. Подпись пласта — у первой отбивки."""
     markers = scheme.markers or list(dict.fromkeys(t.marker for t in scheme.tops))
     for marker in markers:
         pts, first = [], None
         for wf in p_wells:
             for p in scheme.picks(wf.name, marker):
                 y = float(wf.dmap.d(np.array([p.md]))[0])
-                pts.append((wf.u1, y, p.md))
+                pts.append((wf.u0, wf.u1, y, p.md))
                 if first is None:
                     first = (wf, y)
         if not pts:
             continue
-        lines.append(Line(np.array([first[0].u0] + [p[0] for p in pts]),
-                          np.array([first[1]] + [p[1] for p in pts]), color=color, width=1.4, dash=dash,
-                          meta={"name": marker, "top": True, "md": np.array([p[2] for p in pts])}))
+        lines.append(Line(np.array([u for q in pts for u in q[:2]]), np.array([q[2] for q in pts for _ in range(2)]),
+                          color=color, width=1.4, dash=dash,
+                          meta={"name": marker, "top": True, "md": np.array([q[3] for q in pts for _ in range(2)])}))
         if label:                               # подпись — за колонкой глубины, над линией: числа в колонке не задевает
             wf = first[0]                     # за колонкой глубины и ствола, над линией: числа и ствол не задевает
             texts.append(Text((wf.u_traj or wf.u_depth)[1] + 0.05, first[1], marker, size=9.5, color=color, bold=True,
