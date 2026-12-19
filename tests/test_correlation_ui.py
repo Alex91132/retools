@@ -1,18 +1,20 @@
 # -*- coding: utf-8 -*-
 """Страница «Корреляция скважин» (Streamlit AppTest): демо-пример, смена шкалы, отбивка
 кликом, наложение варианта, скачивания — и разбор таблицы отметок; вкладки «Сопоставление»
-(оценка, перенос кровель в вариант «авто», линии связи на схеме), «Пласты» и «Варианты»
-(расхождения, принятие в основной).
+(оценка, перенос кровель в вариант «авто», линии связи на схеме), «Пласты», «Петрофизика»
+(свойства пластов, таблица РИГИС, дорожка литологии) и «Варианты» (расхождения, принятие в основной).
 
 Streamlit и plotly — необязательный extra [ui]; там, где они не установлены (CI), тесты пропускаются.
 Выделение на схеме задаётся через session_state виджета — это то же состояние, что присылает браузер.
 """
 import json
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
-from retools.correlation import FORMAT, Scheme, Top, build_panel, demo_tops, demo_wells, schemes_json
+from retools.correlation import (FORMAT, PetroParams, Scheme, Top, build_panel, demo_tops, demo_wells, petro_rows,
+                                 schemes_json)
 
 pytest.importorskip("streamlit")
 pytest.importorskip("plotly")
@@ -41,7 +43,8 @@ def _one(container, kind, text, optional=False):
 
 
 DOWNLOADS = {"Картинка PNG": ".png", "Схема SVG": ".svg", "Схема PDF": ".pdf", "Отметки JSON (все варианты)": ".json",
-             "Отметки CSV (основной вариант)": "", "Книга Excel": ".xlsx"}       # метка кнопки → расширение прикреплённого файла
+             "Отметки CSV (основной вариант)": "", "Книга Excel": ".xlsx",                    # метка кнопки → расширение файла
+             "Таблица РИГИС (Excel)": ".xlsx", "Таблица РИГИС (CSV)": ""}                     # (у text/csv расширения нет)
 
 
 @pytest.fixture
@@ -286,7 +289,7 @@ def test_matching_result_list_keeps_several_pairs(demo):
 
 def test_layers_tab_tables_follow_cut(demo):
     at = demo
-    layers = _table(at, "Кровля, м")
+    layers = _table(at, "ГК среднее")
     assert len(layers) == 9 and list(layers["Скважина"]) == ["Демо-101", "Демо-102", "Демо-103"] * 3
     assert list(layers["Пласт"].unique()) == ["Ю2 кровля – Ю1 кровля", "Ю1 кровля – Прослой А кровля", "Прослой А кровля – Ю1 подошва"]
     assert "Коллектор, %" not in layers and any("сейчас отсечка не задана" in c.value for c in at.caption)
@@ -296,11 +299,51 @@ def test_layers_tab_tables_follow_cut(demo):
     _one(at.sidebar, "number_input", "Отсечка ГК").set_value(60.0)
     at.run()
     assert not at.exception, _errors(at)
-    assert float(_table(at, "Кровля, м").loc[0, "Коллектор, %"]) == pytest.approx(54.7, abs=0.1)
+    assert float(_table(at, "ГК среднее").loc[0, "Коллектор, %"]) == pytest.approx(54.7, abs=0.1)
     _one(at.sidebar, "multiselect", "Скважины слева направо").set_value(["Демо-103", "Демо-102", "Демо-101"])
     at.run()
     assert list(_table(at, "Скважина A")["Скважина A"][:1]) == ["Демо-103"]    # пары — как на схеме слева направо
-    assert list(_table(at, "Кровля, м")["Скважина"]) == ["Демо-103", "Демо-102", "Демо-101"] * 3
+    assert list(_table(at, "ГК среднее")["Скважина"]) == ["Демо-103", "Демо-102", "Демо-101"] * 3
+
+
+def test_petro_tab_table_rigis_and_litho_track(demo):
+    """Вкладка «Петрофизика»: свойства пластов на демо — песчаные прослои коллекторы, заглинизированные нет;
+    неверные параметры — сообщение без падения; таблица РИГИС — в скачиваниях; дорожка литологии включается
+    переключателем и гаснет при неверных параметрах."""
+    at = demo
+    wells = at.session_state["corr_wells"]
+    table = _table(at, "Кгл")
+    assert len(table) == 9 and list(table.columns)[:3] == ["Пласт", "Скважина", "Кровля, м"]
+    row = table[table["Пласт"] == "Прослой А кровля – Ю1 подошва"].iloc[0]           # первая строка — Демо-101
+    assert row["Скважина"] == "Демо-101" and row["Кгл"] == pytest.approx(0.0, abs=1e-9) and row["Кп эфф"] == pytest.approx(0.2112, abs=1e-3)
+    assert row["Кв"] == pytest.approx(0.1954, abs=1e-3) and row["Кпр, мД"] == pytest.approx(91.4, abs=0.2) and row["Коллектор"] == "К"
+    assert set(table["Коллектор"]) == {"К", "НК"} and float(row["Коллектор, %"]) == pytest.approx(76.9, abs=0.1)
+    assert any("Кгл: ГК 40–120 API, модель «Ларионов, древние породы»" in c.value for c in at.caption)   # умолчания — как в CLI
+    assert not any("нет ГК" in c.value for c in at.caption)
+    assert ui_correlation._petro_params(at.session_state) == PetroParams()
+    linear = petro_rows(wells, demo_tops(), replace(PetroParams(), vsh_model="linear"))
+    clay = float(table.iloc[0]["Кгл"])                                              # «Ю2 кровля – Ю1 кровля» в Демо-101
+    assert clay == pytest.approx(0.0038, abs=1e-3) and clay < linear[0]["Кгл"]      # Ларионов даёт меньше линейной
+    _one(at, "selectbox", "Модель глинистости").set_value("linear")
+    at.run()
+    assert not at.exception, _errors(at)
+    assert float(_table(at, "Кгл").iloc[0]["Кгл"]) == pytest.approx(linear[0]["Кгл"], abs=1e-3)    # смена модели пересчитывает таблицу
+    rigis = ui_correlation._rigis(wells, at.session_state["corr_schemes"][0], at.session_state)
+    assert len(rigis) == 9 and rigis[0]["Свита / пласт"] == "Ю2" and rigis[0]["Коллектор *"] == "К"
+    assert {r["Коллектор *"] for r in rigis} == {"К", "НК"} and {d.label for d in at.download_button} >= {"Таблица РИГИС (Excel)", "Таблица РИГИС (CSV)"}
+    litho = _one(at, "toggle", "Дорожка литологии")
+    assert not litho.value and ui_correlation._petro_curves(wells, at.session_state) is None
+    litho.set_value(True)
+    at.run()
+    assert not at.exception, _errors(at)
+    curves = ui_correlation._petro_curves(wells, at.session_state)
+    assert sorted(curves) == ["Демо-101", "Демо-102", "Демо-103"]
+    assert set(curves["Демо-101"]) == {"igr", "vsh", "phit", "phie", "sw", "so", "perm", "collector"}
+    _one(at, "number_input", "ГК глин").set_value(30.0)                            # меньше, чем ГК коллектора
+    at.run()
+    assert any("ГК глин должен быть больше ГК коллектора" in e.value for e in at.error)
+    assert ui_correlation._petro_curves(wells, at.session_state) is None
+    assert ui_correlation._rigis(wells, at.session_state["corr_schemes"][0], at.session_state) == ()
 
 
 def test_tabs_need_data_and_wells(make_las, make_dev, tmp_path):
@@ -312,11 +355,11 @@ def test_tabs_need_data_and_wells(make_las, make_dev, tmp_path):
     _one(at, "button", "Открыть из папки").click()
     at.run()
     assert not at.exception, _errors(at)
-    assert [t.label for t in at.tabs] == ["Сопоставление", "Пласты", "Варианты", "Инклинометрия", "Скачать"]
+    assert [t.label for t in at.tabs] == ["Сопоставление", "Пласты", "Петрофизика", "Варианты", "Инклинометрия", "Скачать"]
     assert any("хотя бы две скважины" in i.value for i in at.info) and any("хотя бы две кровли" in i.value for i in at.info)
     assert any("Вариантов нет" in i.value for i in at.info)
     shown = {c for d in at.dataframe for c in d.value.columns}                   # ни таблицы пластов, ни сопоставления
-    assert not shown & {"Кровля, м", "Скважина A", "MD основной, м", "MD в источнике, м"} and "Пласт" in shown
+    assert not shown & {"Кровля, м", "Скважина A", "MD основной, м", "MD в источнике, м", "Кгл"} and "Пласт" in shown
     assert any(d.label == "Книга Excel" for d in at.download_button) and not _one(at, "selectbox", "Скважина-источник", optional=True)
 
 
