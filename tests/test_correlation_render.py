@@ -99,7 +99,8 @@ def test_plotly_variant_is_dashed(variant):
     assert len(dashed) == 1 and dashed[0].meta["name"] == "Ю2 кровля"
     traces = plotly_figure(variant).data[len(variant.areas):len(variant.areas) + len(variant.lines)]
     (hit,) = [t for t in traces if t.line.dash != "solid"]
-    assert hit.line.dash == "dash" and hit.line.color != dashed[0].meta.get("color") and len(hit.y) == 4
+    assert hit.line.dash == "dash" and hit.line.color != dashed[0].meta.get("color") and len(hit.y) == 6   # по две точки на скважину
+    assert (np.diff(hit.y)[0::2] == 0).all()                                            # в каждой скважине линия горизонтальна
 
 
 def test_survey_figure_keeps_dls_in_angle_plot():
@@ -152,7 +153,7 @@ def test_matplotlib_variant_is_dashed(variant):
     fig = mpl_figure(variant, height_cm=10.0)
     (ax,) = fig.axes
     dashed = [ln for ln in ax.lines if ln.get_linestyle() == "--"]
-    assert len(dashed) == 1 and len(dashed[0].get_ydata()) == 4 and [t.get_text() for t in fig.texts] == [variant.scale.title]
+    assert len(dashed) == 1 and len(dashed[0].get_ydata()) == 6 and [t.get_text() for t in fig.texts] == [variant.scale.title]
     _close(fig)
 
 
