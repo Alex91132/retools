@@ -12,6 +12,11 @@
 видеть; и нельзя крупными — из нескольких маркеров под курсором он берёт самый нижний.
 Этот сдвиг компенсируется: маркер несёт в customdata номинальную глубину (подробности у PICK_HIT_PX).
 Перетаскивание остаётся увеличением и в режиме отбивки — чтобы не переключать инструмент.
+
+Перенос кровли мышкой — отдельный режим (drag_mode): линию кровли тянут до нужной глубины, и рамка
+перетаскивания приходит тем же событием plotly_selected (drag_from_selection). На одной схеме с отбивкой
+кликом он не совмещается: Streamlit выключает выделение точки щелчком, как только график переведён в
+режим выделения рамкой, — поэтому режимы выбирает переключатель «Работа со схемой» на странице.
 """
 
 from __future__ import annotations
@@ -20,7 +25,7 @@ import math
 
 import numpy as np
 
-from .panel import LINK_COLOR, Panel
+from .panel import LINK_COLOR, TOP_COLOR, Panel
 from .well import ROLE_TITLE, ROLE_UNIT
 
 PICK_STEP = 0.25                              # шаг маркеров выбора по глубине схемы, м
@@ -30,6 +35,12 @@ PICK_SIZE = 3                                 # размер маркера, px
 # самый нижний, то есть лежащий на PICK_HIT_PX ниже щелчка (± полшага сетки). Поэтому маркер
 # ставится на глубину y, а в customdata несёт y − (PICK_HIT_PX/px_per_m − PICK_STEP/2).
 PICK_HIT_PX = 2.9
+GRIP_PX = 9                                   # держатель на линии кровли в режиме переноса, px
+GRIP_U = 0.12                                 # его отступ от правого края скважины, единиц u: там линия ничем не занята
+# Перенос кровли мышкой: кровля ищется не дальше DRAG_GRAB_PX от глубины, где нажали кнопку, а движение
+# меньше DRAG_MIN_PX по вертикали считается дрожью руки — кровля остаётся на месте.
+DRAG_GRAB_PX = 6
+DRAG_MIN_PX = 3
 
 
 def _go():
@@ -66,8 +77,9 @@ def _hover(line) -> list[str] | None:
     return out
 
 
-def figure(panel: Panel, pick_mode: bool = False, px_per_m: float = 3.2, title: str = ""):
-    """Figure plotly по раскладке. pick_mode — включить выделение точек (для отбивки кровель)."""
+def figure(panel: Panel, pick_mode: bool = False, px_per_m: float = 3.2, title: str = "", drag_mode: bool = False):
+    """Figure plotly по раскладке. pick_mode — отбивка кровли кликом (слой выбора), drag_mode — перенос
+    кровли мышкой (держатели на линиях и рамка перетаскивания)."""
     go = _go()
     fig = go.Figure()
     for a in panel.areas:
@@ -93,13 +105,29 @@ def figure(panel: Panel, pick_mode: bool = False, px_per_m: float = 3.2, title: 
                                      hoverlabel=dict(bgcolor="#ffffff", bordercolor="#ffffff", font=dict(color="#ffffff")),
                                      selected=dict(marker=dict(opacity=0.0)), showlegend=False,
                                      name=f"выбор: {wf.name}"))
+    if drag_mode:                             # режим переноса: держатели на линиях кровлей основного варианта
+        xs, ys, tips = [], [], []
+        for ln in panel.lines:
+            m = ln.meta or {}
+            if not m.get("top") or ln.dash:  # пунктир — наложенный вариант, его кровли здесь не двигают
+                continue
+            for i in range(0, len(ln.u), 2):  # линия — по две точки на скважину: (левый край, глубина), (правый край, глубина)
+                wf = panel.well(m["well"][i])
+                xs.append(wf.u1 - GRIP_U)
+                ys.append(ln.d[i])
+                tips.append(f"«{m['name']}», {wf.name}: MD {m['md'][i]:.1f} м<br>тяните линию, чтобы переставить")
+        if xs:
+            fig.add_trace(go.Scatter(x=xs, y=ys, mode="markers", hoverinfo="text", text=tips, showlegend=False,
+                                     marker=dict(size=GRIP_PX, color=TOP_COLOR, line=dict(width=1.5, color="#ffffff")),
+                                     name="кровли: держатели"))
     fig.update_layout(
         template="plotly_white", margin=dict(l=10, r=10, t=70, b=50),
         height=int(min(max((panel.d1 - panel.d0) * px_per_m, 420.0), 1700.0)) + 120,
         hovermode="closest", hoverdistance=30,
         xaxis=dict(range=[-0.03, panel.width + 0.03], visible=False, fixedrange=True, zeroline=False),
         yaxis=dict(range=[panel.d1, panel.d0], visible=False, zeroline=False),
-        dragmode="zoom",                       # выделение прямоугольником не нужно: клик и так выделяет ближайший маркер
+        dragmode="select" if drag_mode else "zoom",   # zoom: выделение прямоугольником не нужно, клик и так выделяет
+        selectdirection="d",                         # рамка перетаскивания — как нарисовали, а не на всю ширину схемы
         clickmode="event+select" if pick_mode else "event",
         newselection=dict(line=dict(color="#b33a1f", width=1, dash="dot")),
         title=title or None,
@@ -151,13 +179,38 @@ def pick_from_selection(event, panel: Panel) -> tuple[str, float] | None:
         if c is None or c == "":
             continue
         tagged.append(float(c[0] if isinstance(c, (list, tuple)) else c))
-    mds = panel.md_at(well, float(np.median(tagged or [p["y"] for p in same])))     # прочие точки — по своей глубине
+    md = md_at_depth(panel, well, float(np.median(tagged or [p["y"] for p in same])))   # прочие точки — по своей глубине
+    return None if md is None else (well, round(md, 1))
+
+
+def md_at_depth(panel: Panel, well: str, depth: float) -> float | None:
+    """MD на глубине d шкалы или None: из нескольких пересечений уровня (наклонный ствол) — первое
+    в записанном интервале каротажа, а вне интервала — ближайшее к его границе."""
+    mds = panel.md_at(well, depth)
     if not mds:
         return None
     a, b = panel.well(well).dmap.well.logged
     inside = [m for m in mds if a <= m <= b]
-    md = inside[0] if inside else min(mds, key=lambda m: min(abs(m - a), abs(m - b)))
-    return well, round(md, 1)
+    return inside[0] if inside else min(mds, key=lambda m: min(abs(m - a), abs(m - b)))
+
+
+def drag_from_selection(event, panel: Panel) -> tuple[str, float, float] | None:
+    """(скважина, глубина нажатия, глубина отпускания) по рамке перетаскивания; None — рамки не было.
+
+    Streamlit присылает рамку как box — две точки, нажатие и отпускание, — а если кнопку тянули
+    строго по вертикали, рамка вырождается в контур и приходит как lasso: четыре угла, где первые
+    две точки — те же нажатие и отпускание.
+    """
+    sel = (event or {}).get("selection") or {}
+    shapes = sel.get("box") or sel.get("lasso") or []
+    if not shapes:
+        return None
+    x = [float(v) for v in shapes[0]["x"][:2]]
+    y = [float(v) for v in shapes[0]["y"][:2]]
+    well = panel.well_at(x[0])
+    if well is None or panel.well_at(x[1]) != well:
+        raise ValueError("тяните кровлю в пределах одной скважины: нажмите на её линию и тяните до нужной глубины")
+    return well, y[0], y[1]
 
 
 def survey_figure(traj, name: str = ""):

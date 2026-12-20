@@ -20,7 +20,8 @@ pytest.importorskip("matplotlib")
 from retools.correlation.render_mpl import FOOTER_PT, HEADER_PT, MARGIN_CM, TRACK_CM  # noqa: E402
 from retools.correlation.render_mpl import figure as mpl_figure  # noqa: E402
 from retools.correlation.render_mpl import image_bytes, save_image, scale_to_mm  # noqa: E402
-from retools.correlation.render_plotly import PICK_COLS, PICK_HIT_PX, PICK_STEP  # noqa: E402
+from retools.correlation.render_plotly import GRIP_PX, PICK_COLS, PICK_HIT_PX, PICK_STEP  # noqa: E402
+from retools.correlation.render_plotly import drag_from_selection  # noqa: E402
 from retools.correlation.render_plotly import figure as plotly_figure  # noqa: E402
 from retools.correlation.render_plotly import survey_figure  # noqa: E402
 
@@ -101,6 +102,42 @@ def test_plotly_variant_is_dashed(variant):
     (hit,) = [t for t in traces if t.line.dash != "solid"]
     assert hit.line.dash == "dash" and hit.line.color != dashed[0].meta.get("color") and len(hit.y) == 6   # по две точки на скважину
     assert (np.diff(hit.y)[0::2] == 0).all()                                            # в каждой скважине линия горизонтальна
+
+
+def test_plotly_drag_mode(panel, variant):
+    """Режим переноса кровли: на каждой линии кровли основного варианта — держатель (у правого края своей скважины,
+    на глубине отбивки), а рамка перетаскивания приходит событием выбора вместо увеличения."""
+    fig = plotly_figure(panel, drag_mode=True)
+    (grips,) = fig.data[len(panel.areas) + len(panel.lines):]
+    assert grips.name == "кровли: держатели" and grips.hoverinfo == "text" and grips.marker.size == GRIP_PX
+    assert len(grips.x) == len(demo_tops().tops) == 12
+    assert fig.layout.dragmode == "select" and fig.layout.selectdirection == "d" and fig.layout.clickmode == "event"
+    assert plotly_figure(panel).layout.dragmode == "zoom"                        # в просмотре рамка остаётся увеличением
+    depths = {(t.well, round(float(panel.well(t.well).dmap.d(np.array([t.md]))[0]), 3)) for t in demo_tops().tops}
+    for x, y, tip in zip(grips.x, grips.y, grips.text):
+        wf = panel.well(panel.well_at(float(x)))
+        assert wf.u1 - 0.3 < x < wf.u1 and wf.name in tip                        # у правого края своей скважины
+        assert (wf.name, round(float(y), 3)) in depths and "тяните" in tip         # на глубине отбивки, с подсказкой
+    (dashed,) = plotly_figure(variant, drag_mode=True).data[len(variant.areas) + len(variant.lines):]
+    assert len(dashed.x) == len(demo_tops().tops)                                # кровля наложенного варианта — не здесь
+
+
+def test_drag_from_selection(panel):
+    """Рамка перетаскивания → скважина и глубины нажатия и отпускания: рамка (box) при движении с дрожью по
+    горизонтали и контур (lasso) строго вертикального движения; между скважинами тянуть нельзя."""
+    wf = panel.wells[1]
+    u = sum(wf.u_depth) / 2 + 0.3
+    box = {"selection": {"points": [], "box": [{"xref": "x", "yref": "y", "x": [u, u + 0.05], "y": [2466.0, 2476.0]}], "lasso": []}}
+    assert drag_from_selection(box, panel) == ("Демо-102", 2466.0, 2476.0)
+    path = {"selection": {"points": [], "box": [], "lasso": [{"xref": "x", "yref": "y", "x": [u] * 4,
+                                                              "y": [2476.0, 2466.0, 2466.0, 2476.0]}]}}
+    assert drag_from_selection(path, panel) == ("Демо-102", 2476.0, 2466.0)
+    assert drag_from_selection({"selection": {"points": [], "box": [], "lasso": []}}, panel) is None   # рамки не было
+    assert drag_from_selection(None, panel) is None
+    gap = (panel.wells[0].u1 + panel.wells[1].u0) / 2
+    across = {"selection": {"box": [{"x": [u, gap], "y": [2466.0, 2476.0]}], "lasso": []}}
+    with pytest.raises(ValueError, match="в пределах одной скважины"):
+        drag_from_selection(across, panel)
 
 
 def test_survey_figure_keeps_dls_in_angle_plot():

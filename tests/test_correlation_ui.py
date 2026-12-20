@@ -23,7 +23,7 @@ pytest.importorskip("matplotlib")
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from retools import ui_correlation  # noqa: E402
-from retools.ui_correlation import apply_pick, scheme_from_rows  # noqa: E402
+from retools.ui_correlation import apply_pick, move_pick, scheme_from_rows  # noqa: E402
 
 
 def _page():
@@ -167,6 +167,66 @@ def test_click_without_marker_name_warns(demo):
     assert not at.exception, _errors(at)
     assert any("укажите пласт" in w.value for w in at.warning) and len(at.data_editor[0].value) == 12
     assert any("Пласт для новой отбивки ещё не указан" in c.value for c in at.caption)
+
+
+def _drag(at, well: int, d0: float, d1: float, vertical: bool = False):
+    """Перетаскивание в скважине с номером well: нажатие на глубине d0 шкалы, отпускание на d1 (в середине скважины).
+    vertical — кнопку тянули строго вверх или вниз: такая рамка приходит контуром (lasso), а не рамкой (box)."""
+    frame = build_panel(demo_wells(), demo_tops("основная")).wells[well]
+    u = sum(frame.u_depth) / 2 + 1.0                      # линия кровли проходит через все дорожки скважины
+    shape = {"xref": "x", "yref": "y", "x": [u] * 4, "y": [d0, d1, d1, d0]} if vertical else \
+            {"xref": "x", "yref": "y", "x": [u, u + 0.05], "y": [d0, d1]}
+    at.session_state[f"corr_panel_{at.session_state['corr_ver']}_drag"] = {
+        "selection": {"points": [], "point_indices": [], "box": [] if vertical else [shape], "lasso": [shape] if vertical else []}}
+
+
+def test_view_mode_hints_how_to_pick(demo):
+    """В режиме просмотра под схемой сказано, где включить отбивку кликом и перенос кровли; в самих режимах — нет."""
+    at = demo
+    hint = [c.value for c in at.caption if "переключателя «Работа со схемой»" in c.value]
+    assert len(hint) == 1 and "отбивка кликом" in hint[0] and "перенос кровли" in hint[0]
+    _one(at, "selectbox", "Работа со схемой").select("отбивка кликом")
+    at.run()
+    assert not any("переключателя «Работа со схемой»" in c.value for c in at.caption)
+    assert list(_one(at, "selectbox", "Работа со схемой").options) == ["просмотр", "отбивка кликом", "перенос кровли"]
+
+
+def test_drag_moves_top_on_page(demo):
+    """Режим «перенос кровли»: линия «Ю1 кровля» во 2-й скважине потянута на 8 м ниже — кровля переставлена,
+    рамка перетаскивания ушла со схемы, число кровель то же."""
+    at = demo
+    _one(at, "selectbox", "Работа со схемой").select("перенос кровли")
+    at.run()
+    assert not at.exception, _errors(at)
+    assert any("Нажмите на линию кровли" in c.value for c in at.caption)            # инструкция режима — над таблицей
+    assert any("Тяните линию кровли" in c.value for c in at.caption)                # и под схемой
+    frame = build_panel(demo_wells(), demo_tops("основная")).wells[1]
+    d0 = float(frame.dmap.d([demo_tops().picks("Демо-102", "Ю1 кровля")[0].md])[0])
+    ver = at.session_state["corr_ver"]
+    _drag(at, 1, d0, d0 + 8.0)
+    at.run()
+    assert not at.exception, _errors(at)
+    picks = [(t.well, t.md) for t in at.session_state["corr_schemes"][0].picks("Демо-102", "Ю1 кровля")]
+    assert picks == [("Демо-102", round(float(frame.dmap.md_at(d0 + 8.0)[0]), 1))]
+    rows = at.data_editor[0].value
+    assert len(rows) == 12 and "Ю1 кровля" in set(rows["Пласт"])
+    assert at.session_state["corr_ver"] == ver + 1                                 # рамка перетаскивания сброшена
+    assert any("Ю1 кровля" in t.value and "переставлена" in t.value for t in at.toast)
+    assert not at.warning
+
+
+def test_drag_off_the_line_warns(demo):
+    """Движение с пустого места кровли не двигает: сообщение после перерисовки схемы, рамка убрана, таблица прежняя."""
+    at = demo
+    _one(at, "selectbox", "Работа со схемой").select("перенос кровли")
+    at.run()
+    before = at.data_editor[0].value
+    ver = at.session_state["corr_ver"]
+    _drag(at, 0, 2456.0, 2464.0, vertical=True)                                    # в Демо-101 кровли на 2452 и 2473
+    at.run()
+    assert not at.exception, _errors(at)
+    assert any("начните перетаскивание на линии кровли" in w.value for w in at.warning)
+    assert at.data_editor[0].value.equals(before) and at.session_state["corr_ver"] == ver + 1
 
 
 def test_variant_overlay_from_file(demo):
@@ -397,3 +457,43 @@ def test_apply_pick():
     assert (added.well, added.marker, added.md) == ("Демо-103", "Ю2 кровля", md) and len(truth.tops) == 12
     fresh = apply_pick(Scheme(), panel, event, "Новый")
     assert fresh.source == "" and fresh.md == md
+
+
+def test_move_pick():
+    """Перенос мышкой: кровля, у которой началось движение, встаёт на глубину отпускания — вниз и вверх, с любого
+    места линии, пласт указывать не нужно; соседи не трогаются."""
+    truth = demo_tops()
+    panel = build_panel(demo_wells(), truth)
+    depth = lambda w, md: float(panel.wells[w].dmap.d([md])[0])   # noqa: E731  (скважина, MD) → глубина шкалы
+    md_at = lambda w, d: round(float(panel.wells[w].dmap.md_at(d)[0]), 1)     # noqa: E731
+    mid = lambda w: sum(panel.wells[w].u_depth) / 2 + 1.0          # noqa: E731  середина скважины — не у колонки глубины
+    box = lambda w, y0, y1, x1=None: {"selection": {"points": [], "box": [{"x": [mid(w), x1 if x1 is not None else mid(w) + 0.04],
+                                                                          "y": [y0, y1]}], "lasso": []}}
+    path = lambda w, y0, y1: {"selection": {"points": [], "box": [], "lasso": [{"x": [mid(w)] * 4, "y": [y0, y1, y1, y0]}]}}
+    md = truth.picks("Демо-102", "Ю1 подошва")[0].md
+    moved = move_pick(truth, panel, box(1, depth(1, md), depth(1, md) + 8.0), "", 3.0)
+    assert (moved.well, moved.marker, moved.md) == ("Демо-102", "Ю1 подошва", md_at(1, depth(1, md) + 8.0)) and len(truth.tops) == 12
+    assert not truth.picks("Демо-102", "Ю1 подошва")[0].source
+    md = truth.picks("Демо-103", "Ю1 кровля")[0].md
+    d0 = depth(2, md)
+    moved = move_pick(truth, panel, path(2, d0 + 1.0, d0 - 5.0), "", 3.0)          # строго вверх, нажатие на метр ниже линии — в допуске
+    assert (moved.well, moved.marker, moved.md) == ("Демо-103", "Ю1 кровля", md_at(2, d0 - 5.0)) and len(truth.tops) == 12
+    layer, onto = truth.picks("Демо-101", "Прослой А кровля")[0].md, depth(0, truth.picks("Демо-101", "Ю1 подошва")[0].md)
+    moved = move_pick(truth, panel, box(0, depth(0, layer), onto), "", 3.0)        # на глубину соседней кровли
+    assert moved.marker == "Прослой А кровля" and moved.md == round(onto, 1)
+    assert truth.picks("Демо-101", "Ю1 подошва")[0].md == 2499.5 and len(truth.tops) == 12
+    before = sorted((t.well, t.marker, t.md) for t in truth.tops)
+    assert move_pick(truth, panel, box(0, onto, onto + 0.5), "", 3.0) is None      # дрожь руки меньше 3 px — не перенос
+    assert sorted((t.well, t.marker, t.md) for t in truth.tops) == before
+    assert move_pick(truth, panel, None, "", 3.0) is None and move_pick(truth, panel, {"selection": {}}, "", 3.0) is None
+    for wrong in (box(0, onto + 4.0, onto + 9.0), path(0, onto + 4.0, onto + 9.0),        # от пустого места
+                  box(0, onto + 4.0, onto), path(0, onto + 4.0, onto),                   # кончили у кровли, но начинали не на ней
+                  box(0, depth(0, layer), onto, x1=panel.wells[0].u1 + 0.3)):             # потащили в соседнюю скважину
+        with pytest.raises(ValueError, match="на линии кровли|одной скважины"):
+            move_pick(truth, panel, wrong, "", 3.0)
+    assert sorted((t.well, t.marker, t.md) for t in truth.tops) == before
+    with pytest.raises(ValueError, match="на линии кровли"):                             # указан пласт — двигается только его кровля
+        move_pick(truth, panel, box(0, depth(0, layer), onto), "Ю1 подошва", 3.0)
+    named = move_pick(truth, panel, box(0, onto, onto - 6.0), "Ю1 подошва", 3.0)        # на одной глубине две кровли — по названию
+    assert named.marker == "Ю1 подошва" and named.md == round(onto - 6.0, 1)
+    assert truth.picks("Демо-101", "Прослой А кровля")[0].md == round(onto, 1)

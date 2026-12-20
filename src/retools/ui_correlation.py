@@ -2,9 +2,9 @@
 """Страница Streamlit «Корреляция скважин».
 
 Сценарий: открыть каротаж (.las) и инклинометрию (.dev) — из папки, файлами или
-демо-примером → выбрать шкалу глубины и дорожки → отбить кровли пластов кликом по схеме
-или в таблице → сопоставить скважины по кривой и перенести кровли (черновик) → сравнить
-пласты и варианты схемы → скачать картинку (PNG/SVG/PDF), отметки (JSON/CSV) и книгу Excel.
+демо-примером → выбрать шкалу глубины и дорожки → отбить кровли пластов кликом по схеме,
+перетаскиванием линии или в таблице → сопоставить скважины по кривой и перенести кровли (черновик) →
+сравнить пласты и варианты схемы → скачать картинку (PNG/SVG/PDF), отметки (JSON/CSV) и книгу Excel.
 Вариантов схемы может быть несколько: второй (другая интерпретация или перенесённые
 сопоставлением кровли) рисуется пунктиром поверх основного, пока его не примут.
 """
@@ -27,7 +27,8 @@ from .correlation.layers import COMPARE_COLUMNS, DIFF_COLUMNS
 from .correlation.petro import PHI_SOURCES, RIGIS_COLUMNS, VSH_MODELS
 from .correlation.panel import DepthMap, DepthScale, default_tracks
 from .correlation.render_mpl import image_bytes, scale_to_mm
-from .correlation.render_plotly import figure as panel_figure
+from .correlation.render_plotly import DRAG_GRAB_PX, DRAG_MIN_PX
+from .correlation.render_plotly import drag_from_selection, figure as panel_figure, md_at_depth
 from .correlation.render_plotly import match_figure, pick_from_selection, survey_figure
 
 SCALE_KINDS = {"TVD (вертикальная)": "tvd", "MD (по стволу)": "md", "АО (абсолютные отметки)": "ao",
@@ -48,6 +49,7 @@ LINK_STEP = 5.0                                  # линии связи на с
 SHEETS = ("1:200", "1:500", "1:1000", "высота 24 см")
 NONE = "—"
 TOP_COLUMNS = ["Пласт", "Скважина", "MD, м"]
+SCHEME_MODES = ("просмотр", "отбивка кликом", "перенос кровли")     # переключатель «Работа со схемой»
 
 
 def scheme_from_rows(rows, well_names, sources: dict | None = None) -> Scheme:
@@ -93,6 +95,34 @@ def apply_pick(scheme: Scheme, panel, event, marker: str) -> Top | None:
         scheme.remove(min(existing, key=lambda t: abs(t.md - hit[1])))
     scheme.add(hit[0], marker, hit[1])
     return next(t for t in scheme.tops if t.well == hit[0] and t.marker == marker and t.md == hit[1])
+
+
+def move_pick(scheme: Scheme, panel, event, marker: str, px_per_m: float) -> Top | None:
+    """Перенос кровли мышкой: кровля, у которой началось перетаскивание, встаёт на глубину, где оно
+    закончилось; возвращает её (или None, если по вертикали не тянули).
+
+    Рамка перетаскивания приходит событием выбора. Кровля берётся та, чья линия не дальше
+    DRAG_GRAB_PX от глубины нажатия; marker, если указан, оставляет только кровли этого пласта.
+    """
+    hit = drag_from_selection(event, panel)
+    if hit is None:
+        return None
+    well, d0, d1 = hit
+    if abs(d1 - d0) * px_per_m < DRAG_MIN_PX:
+        return None
+    marker = (marker or "").strip()
+    tops = [t for t in scheme.tops if t.well == well and (not marker or t.marker == marker)]
+    frame = panel.well(well)
+    dist = sorted(((abs(float(frame.dmap.d(np.array([t.md]))[0]) - d0), t) for t in tops), key=lambda q: q[0])
+    if not dist or dist[0][0] * px_per_m > DRAG_GRAB_PX:      # ближайшая кровля дальше захвата — начинали не на линии
+        raise ValueError("начните перетаскивание на линии кровли: нажмите на неё и тяните до нужной глубины")
+    md = md_at_depth(panel, well, d1)
+    if md is None:
+        raise ValueError("отпустите кнопку в пределах ствола скважины")
+    md = round(md, 1)
+    scheme.remove(dist[0][1])
+    scheme.add(well, dist[0][1].marker, md)
+    return next(t for t in scheme.tops if t.well == well and t.marker == dist[0][1].marker and t.md == md)
 
 
 def _selection(event, key: str):
@@ -243,14 +273,18 @@ def _tops(wells) -> Scheme:
     scheme = state.corr_schemes[0]
     st.markdown("**Отметки кровлей**")
     c1, c2 = st.columns([1, 1])
-    mode = c1.selectbox("Работа со схемой", ("просмотр", "отбивка кликом"), key="corr_mode")
+    mode = c1.selectbox("Работа со схемой", SCHEME_MODES, key="corr_mode")
     state.corr_marker = c2.text_input("Пласт для новой отбивки", value=state.get("corr_marker", ""),
                                       placeholder="например: кровля Ю1", key="corr_marker_input")
+    marker = (state.get("corr_marker") or "").strip()
     if mode == "отбивка кликом":
-        marker = (state.get("corr_marker") or "").strip()
         st.caption("Щёлкните по колонке глубины скважины или по её кривой — кровля встанет на глубине щелчка "
                    "(с шагом 0,25 м). Если эта кровля в скважине уже отбита — перенесётся. Точнее правьте число в таблице. "
                    + (f"Сейчас отбивается: **«{marker}»**." if marker else "Пласт для новой отбивки ещё не указан."))
+    elif mode == "перенос кровли":
+        st.caption("Нажмите на линию кровли в скважине и тяните вверх или вниз — кровля встанет там, где вы отпустите "
+                   "кнопку. Пласт указывать не нужно."
+                   + (f" Переносится только кровля **«{marker}»**." if marker else " Щелчки в этом режиме не отбивают."))
     st.caption("Глубины правятся прямо в таблице; строку можно добавить («+» внизу) и удалить. Перенесённые "
                "сопоставлением кровли сначала попадают в отдельный вариант — вкладка «Варианты».")
     frame = pd.DataFrame(scheme.table(), columns=TOP_COLUMNS)
@@ -315,12 +349,23 @@ def _panel(wells, scheme, cfg: dict) -> None:
     panel = _panel_of(wells, scheme, cfg)
     for msg in panel.warnings:
         st.warning(msg)
-    pick_mode = state.get("corr_mode") == "отбивка кликом"
-    key = f"corr_panel_{state.get('corr_ver', 0)}_{'pick' if pick_mode else 'view'}"
-    fig = panel_figure(panel, pick_mode=pick_mode, px_per_m=cfg["px_per_m"])
+    notice = state.pop("corr_notice", None)         # итог переноса кровли: схему перерисовали — сообщение показываем здесь
+    if notice:
+        st.warning(notice)
+    mode = state.get("corr_mode", "просмотр")
+    pick_mode, drag_mode = mode == "отбивка кликом", mode == "перенос кровли"
+    kind = "view"
+    if pick_mode:
+        kind = "pick"
+    elif drag_mode:
+        kind = "drag"
+    key = f"corr_panel_{state.get('corr_ver', 0)}_{kind}"
+    fig = panel_figure(panel, pick_mode=pick_mode, px_per_m=cfg["px_per_m"], drag_mode=drag_mode)
     kwargs = dict(use_container_width=True, key=key, config={"displaylogo": False})
     if pick_mode:
         kwargs.update(on_select="rerun", selection_mode=("points",))
+    elif drag_mode:          # рамка перетаскивания приходит рамкой (box), а строго вертикальная — контуром (lasso)
+        kwargs.update(on_select="rerun", selection_mode=("box", "lasso"))
     event = st.plotly_chart(fig, **kwargs)          # схема сама задаёт поля и наведение — без ui_theme.style
     if pick_mode:
         try:
@@ -333,8 +378,30 @@ def _panel(wells, scheme, cfg: dict) -> None:
                 state.corr_tops_ver = state.get("corr_tops_ver", 0) + 1
                 st.toast(f"Кровля «{added.marker}»: скважина {added.well}, MD {added.md:.2f} м")
                 st.rerun()
-    st.caption(f"Шкала: {cfg['scale'].title}. Выделите прямоугольник — увеличение, двойной щелчок — сброс, "
-               "инструмент «Рука» на панели — сдвиг. Наведите курсор на кривую — увидите значение, MD и TVD.")
+    elif drag_mode:
+        selection = (_selection(event, key) or {}).get("selection") or {}
+        if selection.get("box") or selection.get("lasso"):         # было перетаскивание
+            try:
+                moved = move_pick(scheme, panel, {"selection": selection}, state.get("corr_marker", ""), cfg["px_per_m"])
+            except ValueError as e:
+                state.corr_notice = str(e)
+            else:
+                if moved is not None:
+                    state.corr_tops_ver = state.get("corr_tops_ver", 0) + 1
+                    st.toast(f"Кровля «{moved.marker}» переставлена: скважина {moved.well}, MD {moved.md:.2f} м")
+            state.corr_ver = state.get("corr_ver", 0) + 1            # новый ключ: рамка перетаскивания уйдёт со схемы
+            st.rerun()
+    if drag_mode:
+        st.caption(f"Шкала: {cfg['scale'].title}. Тяните линию кровли вверх или вниз, чтобы переставить её. Рамка и щелчки "
+                   "в этом режиме не увеличивают: масштаб — кнопками «+» и «−» на панели графика, двойной щелчок — сброс. "
+                   "Наведите курсор на кривую — увидите значение, MD и TVD.")
+    else:
+        hint = ""                                   # в режиме отбивки подсказка уже есть над таблицей кровель
+        if not pick_mode:
+            hint = (" Отбить кровлю кликом или переставить её линию мышкой можно в режимах «отбивка кликом» и "
+                    "«перенос кровли» переключателя «Работа со схемой».")
+        st.caption(f"Шкала: {cfg['scale'].title}. Выделите прямоугольник — увеличение, двойной щелчок — сброс, "
+                   "инструмент «Рука» на панели — сдвиг. Наведите курсор на кривую — увидите значение, MD и TVD." + hint)
 
 
 def _survey(wells) -> None:
