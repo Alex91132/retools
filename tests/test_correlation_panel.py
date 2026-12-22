@@ -7,7 +7,7 @@ import pytest
 
 from retools.correlation import (DepthScale, Scheme, Top, Well, build_panel, demo_tops, demo_wells, read_dev, read_las)
 from retools.correlation.panel import (DEFAULT_TRACKS, FOOT_PAD, TOP_COLOR, default_tracks, fit_limits, nice_step, track_ticks)
-from retools.correlation.panel import _crossings, _runs
+from retools.correlation.panel import _crossings, _first_in_logged, _runs
 from retools.correlation.render_plotly import pick_from_selection
 
 
@@ -153,22 +153,54 @@ def test_top_line_runs_through_wells_in_order(demo):
 
 
 def test_pick_from_selection(demo):
-    """Клик в колонку глубины даёт (скважина, MD); рамка — медиану глубин; вне скважин — ничего."""
+    """Клик даёт (скважина, MD): маркер слоя отбивки несёт готовый MD в customdata, без него MD берётся по глубине
+    точки; рамка — медиану; пустой ряд (вне каротажа), чужие точки и отсутствие события — ничего."""
     wells, truth, p = demo
     wf = p.wells[1]
     md = truth.picks("Демо-102", "Ю1 кровля")[0].md
     y = float(wf.dmap.d(np.array([md]))[0])
     x = sum(wf.u_depth) / 2
-    assert pick_from_selection({"selection": {"points": [{"x": x, "y": y}]}}, p) == ("Демо-102", round(md, 1))
+    tagged = {"selection": {"points": [{"x": x, "y": y + 0.9, "customdata": [md]}]}}
+    assert pick_from_selection(tagged, p) == ("Демо-102", round(md, 1))       # берётся MD из customdata, не глубина точки
+    as_sent = {"selection": {"points": [{"x": x, "y": y + 0.9, "curve_number": 3, "point_index": 12, "customdata": {"0": md}}]}}
+    assert pick_from_selection(as_sent, p) == ("Демо-102", round(md, 1))      # Streamlit присылает элемент массива объектом «номер: значение»
+    assert pick_from_selection({"selection": {"points": [{"x": x, "y": y, "customdata": md}]}}, p) == ("Демо-102", round(md, 1))
     box = {"selection": {"points": [{"x": x, "y": y - 3}, {"x": x, "y": y}, {"x": x, "y": y + 5}]}}   # медиана — точный клик
     assert pick_from_selection(box, p) == ("Демо-102", round(md, 1))
-    tagged = {"selection": {"points": [{"x": x, "y": y + 0.9, "customdata": y}, {"x": x + 0.1, "y": y + 0.9, "customdata": [y]}]}}
-    assert pick_from_selection(tagged, p) == ("Демо-102", round(md, 1))       # маркер слоя выбора: берётся номинал из customdata
+    blank = {"selection": {"points": [{"x": x, "y": p.d0 + 0.5, "customdata": [0.0, 1]}, {"x": x + 0.1, "y": p.d0 + 0.5}]}}
+    assert pick_from_selection(blank, p) is None                              # ряд вне записанного интервала каротажа
     assert pick_from_selection({"selection": {"points": [{"x": x, "y": y + 0.9, "customdata": None}]}}, p) != (
         "Демо-102", round(md, 1))                                             # а без номинала — сама точка
     assert pick_from_selection({"selection": {"points": []}}, p) is None
     assert pick_from_selection({"selection": {"points": [{"x": p.width + 5, "y": y}]}}, p) is None
     assert pick_from_selection(None, p) is None and p.well_at(p.width + 1) is None
+
+
+def test_md_in_logged_matches_scalar_rule(demo, make_las, make_dev):
+    """Обратный поиск сразу для массива уровней (так считает слой отбивки) даёт тот же MD, что поиск по одному уровню, —
+    на стволах, которые только уходят вниз, и на стволе с подъёмом; вне ствола — NaN."""
+    _, _, p = demo
+    for wf in p.wells:
+        lo, hi = wf.dmap.well.logged
+        levels = wf.dmap.d(np.linspace(lo, hi, 600))                          # глубины шкалы по записанному интервалу каротажа
+        one = np.array([_first_in_logged(wf.dmap.md_at(float(v)), (lo, hi)) for v in levels])
+        assert np.allclose(wf.dmap.md_in_logged(levels), one, atol=1e-6)
+        assert np.allclose(wf.dmap.d(wf.dmap.md_in_logged(levels)), levels, atol=0.01)     # туда-обратно без сдвига
+    md = np.arange(0.0, 2000.1, 10.0)
+    incl = np.linspace(0.0, 110.0, len(md))                                   # ствол забирает вверх: уровень TVD проходится дважды
+    las = make_las(strt=400.0, step=0.2, curves=(("ГК", "GAPI", np.linspace(120.0, 40.0, 7001)),))    # запись 400–1800 м
+    w = Well.from_las(read_las(las), read_dev(make_dev(md=md, incl=incl)))
+    dm = build_panel([w], scale="tvd").wells[0].dmap
+    assert not np.all(np.diff(dm._inverse()[1]) >= 0) and dm.well.logged == (400.0, 1800.0)
+    levels = np.linspace(float(dm.d(np.array([400.0]))[0]), float(dm.d(np.array([1800.0]))[0]), 500)
+    one = np.array([_first_in_logged(dm.md_at(float(v)), dm.well.logged) for v in levels])
+    many = dm.md_in_logged(levels)
+    assert np.allclose(many, one, atol=1e-6) and np.all((many >= 400.0) & (many <= 1800.0))
+    outside = np.array([levels[0] - 50.0, levels[-1] + 50.0])                 # ствол проходит, каротаж — нет
+    near = dm.md_in_logged(outside)
+    assert np.allclose(near, [_first_in_logged(dm.md_at(float(v)), dm.well.logged) for v in outside], atol=1e-6, equal_nan=True)
+    assert 340.0 < near[0] < 400.0                                           # ближайшее к границе записи
+    assert np.isnan(dm.md_in_logged(np.array([levels[0] - 500.0, levels[-1] + 500.0]))).all()   # вне ствола
 
 
 def test_curve_lines_split_at_gaps_and_stay_in_track():

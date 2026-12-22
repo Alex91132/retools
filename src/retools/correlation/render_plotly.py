@@ -4,14 +4,23 @@
 Линии, заливки и подписи уже посчитаны в panel.py — здесь только отрисовка и
 всплывающие подписи со значениями кривых.
 
-Отбивка кровли кликом. Streamlit передаёт на сервер только событие plotly_selected,
-а при щелчке оно возникает, когда под курсором есть маркер (щелчок по кривой даёт ту же
-скважину и глубину, но в пустой колонке глубины поймать нечего). Поэтому в режиме отбивки
-в колонку глубины каждой скважины кладётся сетка прозрачных маркеров через PICK_STEP метров.
-Их нельзя делать невидимыми через opacity=0 или hoverinfo="skip" — plotly перестаёт их
-видеть; и нельзя крупными — из нескольких маркеров под курсором он берёт самый нижний.
-Этот сдвиг компенсируется: маркер несёт в customdata номинальную глубину (подробности у PICK_HIT_PX).
-Перетаскивание остаётся увеличением и в режиме отбивки — чтобы не переключать инструмент.
+Отбивка кровли кликом. Streamlit передаёт на сервер только событие plotly_selected, а plotly
+выделяет щелчком только маркеры — точки линий (кривых, ствола) не выделяются, и щелчок по линии
+не выделяет ничего. Поэтому в режиме отбивки на каждой скважине лежит слой прозрачных маркеров
+(pick_points): ряды через пиксель по всей высоте схемы в нескольких колонках и маркеры вдоль кривых,
+ствола и линий связи. Наведение ищет ближайший маркер без ограничения по расстоянию
+(hoverdistance=-1), а наведение на сами линии в этом режиме выключено: при равной близости plotly
+берёт более поздний слой, и иначе точка линии отбирала бы щелчок у маркера. Маркеры нельзя делать
+невидимыми через opacity=0 или hoverinfo="skip" — plotly перестаёт их видеть. Перетаскивание
+остаётся увеличением и в режиме отбивки.
+
+Как plotly выбирает маркер под курсором (по его исходникам): дистанция — расстояние до центра
+маркера минус 3 px, и все маркеры ближе 3 px одинаково близки; из равных побеждает нарисованный
+последним, то есть самый нижний ряд в радиусе 3 px (маркеры линий идут после сетки — на кривой
+побеждают они). Дальше 3 px — ближайший. Щелчок выделяет тот же маркер, что и подпись при
+наведении. Отсюда выбранный маркер лежит от 3 px выше до 3 px ниже курсора: за глубину курсора
+берётся середина этого промежутка, и маркер несёт в customdata готовый MD кровли — тот же MD
+написан в подписи, так что кровля встаёт ровно туда, что было обещано.
 
 Перенос кровли мышкой — отдельный режим (drag_mode): линию кровли тянут до нужной глубины, и рамка
 перетаскивания приходит тем же событием plotly_selected (drag_from_selection). На одной схеме с отбивкой
@@ -25,16 +34,17 @@ import math
 
 import numpy as np
 
-from .panel import LINK_COLOR, TOP_COLOR, Panel
+from .panel import LINK_COLOR, TOP_COLOR, Panel, WellFrame
 from .well import ROLE_TITLE, ROLE_UNIT
 
-PICK_STEP = 0.25                              # шаг маркеров выбора по глубине схемы, м
-PICK_COLS = 5                                 # вертикальных рядов маркеров в колонке глубины
+PICK_STEP = 0.25                              # минимальный шаг рядов слоя отбивки по глубине схемы, м
+PICK_ROW_PX = 1.0                             # ряд — не чаще чем раз в пиксель: чаще глаз не различит
+PICK_COL_U = 1.3                              # колонки слоя отбивки через столько единиц u: наведение берёт ближайший маркер
+PICK_MAX_POINTS = 12000                       # маркеров на скважину не больше: иначе ряды реже (отрисовка в браузере замедляется)
 PICK_SIZE = 3                                 # размер маркера, px
-# Радиус захвата маркера, px (измерено в браузере): из маркеров под курсором plotly выделяет
-# самый нижний, то есть лежащий на PICK_HIT_PX ниже щелчка (± полшага сетки). Поэтому маркер
-# ставится на глубину y, а в customdata несёт y − (PICK_HIT_PX/px_per_m − PICK_STEP/2).
-PICK_HIT_PX = 2.9
+PICK_NEAR_PX = 3                              # радиус, в котором plotly считает маркеры одинаково близкими
+PICK_EMPTY = 1                                # второй столбец customdata пустого ряда: уровень вне каротажа — кровля не ставится
+PICK_EMPTY_TIP = "Вне записанного интервала каротажа — кровля здесь не ставится"
 GRIP_PX = 9                                   # держатель на линии кровли в режиме переноса, px
 GRIP_U = 0.12                                 # его отступ от правого края скважины, единиц u: там линия ничем не занята
 # Перенос кровли мышкой: кровля ищется не дальше DRAG_GRAB_PX от глубины, где нажали кнопку, а движение
@@ -82,29 +92,31 @@ def figure(panel: Panel, pick_mode: bool = False, px_per_m: float = 3.2, title: 
     кровли мышкой (держатели на линиях и рамка перетаскивания)."""
     go = _go()
     fig = go.Figure()
+    span = panel.d1 - panel.d0
+    px_per_m = min(max(span * px_per_m, 420.0), 1700.0) / span   # фактические пиксели на метр — высота схемы ограничена
+    if pick_mode:                             # слой отбивки первым: при равной близости plotly берёт более поздний слой
+        marker = dict(size=PICK_SIZE, color="rgba(0,0,0,0)")
+        for wf in panel.wells:
+            pts = pick_points(panel, wf, px_per_m) if wf.dmap is not None else None
+            if pts is None:
+                continue
+            main, blank = pts
+            common = dict(mode="markers", selected=dict(marker=dict(opacity=0.0)), showlegend=False, name=wf.name)
+            if len(blank["u"]):                # ряды вне записанного интервала каротажа: щелчок по ним ничего не ставит
+                fig.add_trace(go.Scatter(x=blank["u"], y=blank["d"], customdata=blank["md"],
+                                         hovertemplate=PICK_EMPTY_TIP + "<extra>%{fullData.name}</extra>", marker=marker,
+                                         **common))
+            fig.add_trace(go.Scatter(x=main["u"], y=main["d"], customdata=main["md"], text=main["text"],
+                                     hovertemplate="Кровля: MD %{customdata[0]:.1f} м%{text}<extra>%{fullData.name}</extra>",
+                                     marker=marker, **common))
     for a in panel.areas:
         fig.add_trace(go.Scatter(x=a.u, y=a.d, mode="lines", fill="toself", fillcolor=_rgba(a.color, a.alpha),
                                  line=dict(width=0), hoverinfo="skip", showlegend=False))
     for ln in panel.lines:
         fig.add_trace(go.Scatter(x=ln.u, y=ln.d, mode="lines", line=dict(color=ln.color, width=ln.width * 0.9,
                                                                          dash=ln.dash or "solid"),
-                                 hoverinfo="text", text=_hover(ln), showlegend=False, connectgaps=False))
-    if pick_mode:                             # слой выбора: прозрачные маркеры сеткой по колонке глубины
-        for wf in panel.wells:
-            if wf.dmap is None:
-                continue
-            logged = wf.dmap.d(np.array(wf.dmap.well.logged))
-            rows = np.arange(max(float(logged.min()), panel.d0), min(float(logged.max()), panel.d1) + PICK_STEP / 2, PICK_STEP)
-            if not len(rows):
-                continue
-            cols = np.linspace(wf.u_depth[0] + 0.08, wf.u_depth[1] - 0.08, PICK_COLS)
-            bias = PICK_HIT_PX / px_per_m - PICK_STEP / 2      # на столько ниже щелчка встанет выделенный маркер
-            fig.add_trace(go.Scatter(x=np.tile(cols, len(rows)), y=np.repeat(rows, PICK_COLS), mode="markers",
-                                     customdata=np.repeat(rows - bias, PICK_COLS),
-                                     marker=dict(size=PICK_SIZE, color="rgba(0,0,0,0)"), hoverinfo="none",
-                                     hoverlabel=dict(bgcolor="#ffffff", bordercolor="#ffffff", font=dict(color="#ffffff")),
-                                     selected=dict(marker=dict(opacity=0.0)), showlegend=False,
-                                     name=f"выбор: {wf.name}"))
+                                 hoverinfo="skip" if pick_mode else "text", text=None if pick_mode else _hover(ln),
+                                 showlegend=False, connectgaps=False))
     if drag_mode:                             # режим переноса: держатели на линиях кровлей основного варианта
         xs, ys, tips = [], [], []
         for ln in panel.lines:
@@ -122,8 +134,8 @@ def figure(panel: Panel, pick_mode: bool = False, px_per_m: float = 3.2, title: 
                                      name="кровли: держатели"))
     fig.update_layout(
         template="plotly_white", margin=dict(l=10, r=10, t=70, b=50),
-        height=int(min(max((panel.d1 - panel.d0) * px_per_m, 420.0), 1700.0)) + 120,
-        hovermode="closest", hoverdistance=30,
+        height=int(span * px_per_m) + 120,
+        hovermode="closest", hoverdistance=-1 if pick_mode else 30,   # отбивка: ближайший маркер находится из любого места скважины
         xaxis=dict(range=[-0.03, panel.width + 0.03], visible=False, fixedrange=True, zeroline=False),
         yaxis=dict(range=[panel.d1, panel.d0], visible=False, zeroline=False),
         dragmode="select" if drag_mode else "zoom",   # zoom: выделение прямоугольником не нужно, клик и так выделяет
@@ -155,13 +167,83 @@ def figure(panel: Panel, pick_mode: bool = False, px_per_m: float = 3.2, title: 
     return fig
 
 
-def pick_from_selection(event, panel: Panel) -> tuple[str, float] | None:
-    """(скважина, MD) по событию выбора plotly.
+def pick_points(panel: Panel, wf: WellFrame, px_per_m: float) -> tuple[dict, dict] | None:
+    """Слой отбивки скважины — прозрачные маркеры, по щелчку на которые ставится кровля: (маркеры отбивки,
+    пустые ряды); None — нет шкалы глубины.
 
-    Годится любая выделенная точка: u даёт скважину, глубина — номинал из customdata
-    (маркеры слоя выбора) или координата d (точки кривых и ствола); если точек несколько,
-    берётся медиана. Из нескольких пересечений уровня (наклонный ствол) берётся первое
-    в записанном интервале каротажа.
+    Маркеры лежат рядами через max(PICK_STEP, пиксель) по всей высоте схемы в PICK_COL_U колонок: наведение
+    берёт ближайший маркер без ограничения по расстоянию, так что плотная сетка не нужна. Вдоль кривых,
+    ствола и линий связи идут свои маркеры не чаще ряда — с тем же MD и второй строкой подписи, что
+    у линии. Ряды вне записанного интервала каротажа — отдельные пустые маркеры: подпись говорит
+    об этом, щелчок кровлю не ставит. Выбранный маркер лежит от PICK_NEAR_PX выше до PICK_NEAR_PX ниже
+    курсора (см. в начале файла), поэтому за глубину курсора берётся середина этого промежутка; MD считается
+    на ряду и интерполируется.
+
+    Возвращает словари u, d, md, text: у маркеров отбивки md — MD кровли (уходит в customdata), text —
+    вторая строка подписи (пустая у сетки); у пустых рядов md — столбцы «0» и «PICK_EMPTY». Точки идут
+    по возрастанию глубины, маркеры линий — после сетки: из одинаково близких plotly берёт последнего,
+    и на кривой это её маркер.
+    """
+    cols = np.round(np.arange(wf.u0 + PICK_COL_U / 2, wf.u1 - PICK_COL_U / 2 + 1e-9, PICK_COL_U), 4)
+    lines = [ln for ln in panel.lines if ((ln.meta or {}).get("values") is not None or (ln.meta or {}).get("text"))
+             and panel.well_at(float(np.nanmedian(ln.u[np.isfinite(ln.u)]))) == wf.name]
+    step = max(PICK_STEP, PICK_ROW_PX / px_per_m,
+               (panel.d1 - panel.d0) * (len(cols) + len(lines)) / PICK_MAX_POINTS)      # маркеров на скважину — не больше лимита
+    bias = PICK_NEAR_PX / 2 / px_per_m - step / 2
+    rows = np.round(np.arange(panel.d0, panel.d1 + step / 2, step), 4)      # доли тысячной метра в JSON не нужны
+    logged = wf.dmap.d(np.array(wf.dmap.well.logged, dtype=float))
+    lo, hi = float(np.nanmin(logged)), float(np.nanmax(logged))
+    md_rows = wf.dmap.md_in_logged(rows - bias)
+    empty = ~np.isfinite(md_rows) | (rows - bias < lo) | (rows - bias > hi)
+    in_range = ~np.repeat(empty, len(cols))
+    u, d = np.tile(cols, len(rows)), np.repeat(rows, len(cols))
+    md = np.round(np.repeat(md_rows, len(cols)), 1)      # кровля ставится на 0,1 м — сразу с этой точностью
+    text = np.full(len(d), "", dtype=object)
+    live = rows[~empty]                           # пределы записанного интервала каротажа на шкале схемы
+    top, bottom = (float(live[0]), float(live[-1])) if len(live) else (np.inf, -np.inf)
+    along_u, along_d, along_md, along_text = [], [], [], []     # маркеры линий — по возрастанию глубины каждой
+    for ln in lines:                             # кривые, ствол и линии связи — линии со своей подписью
+        lu, ld = np.asarray(ln.u, dtype=float), np.asarray(ln.d, dtype=float)
+        keep, last = [], -np.inf                  # вдоль линии — не чаще ряда
+        for i in np.flatnonzero(np.isfinite(lu) & np.isfinite(ld) & (ld >= top) & (ld <= bottom)):
+            if abs(ld[i] - last) >= step - 1e-9:
+                keep.append(i)
+                last = ld[i]
+        if not keep:
+            continue
+        keep = np.asarray(keep)[np.argsort(ld[keep], kind="stable")]
+        tips = _hover(ln)
+        along_u.append(lu[keep])
+        along_d.append(ld[keep])
+        along_md.append(np.round(np.interp(ld[keep], rows, md_rows), 1))
+        along_text.append(np.array([f"<br>{tips[i].split('<br>')[0]}" for i in keep], dtype=object))
+    parts = (along_u, along_d, along_md)
+    line_u, line_d, line_md = (np.concatenate(p) if p else np.array([]) for p in parts)
+    line_text = np.concatenate(along_text) if along_text else np.array([], dtype=object)
+    main = {"u": np.concatenate([u[in_range], line_u]), "d": np.concatenate([d[in_range], line_d]),
+            "md": np.concatenate([md[in_range], line_md])[:, None],      # столбец: к нему обращается подпись %{customdata[0]}
+            "text": np.concatenate([text[in_range], line_text])}
+    n_blank = int((~in_range).sum())
+    return main, {"u": u[~in_range], "d": d[~in_range], "md": np.tile([0.0, float(PICK_EMPTY)], (n_blank, 1))}
+
+
+def _point_customdata(point: dict) -> list | None:
+    """customdata точки события выбора — списком или None; Streamlit присылает элемент двумерного массива
+    объектом «номер: значение», а в тестах событие задают списком или скаляром."""
+    c = point.get("customdata")
+    if c is None or c == "":
+        return None
+    if isinstance(c, dict):
+        return [c[k] for k in sorted(c, key=int)]
+    return list(c) if isinstance(c, (list, tuple)) else [c]
+
+
+def pick_from_selection(event, panel: Panel) -> tuple[str, float] | None:
+    """(скважина, MD) по событию выбора plotly или None — щелчка не было либо он пришёлся на пустой ряд.
+
+    Годится любая выделенная точка: u даёт скважину, а MD берётся из customdata (маркеры слоя отбивки)
+    или по координате d (прочие точки); если точек несколько — медиана. Из нескольких пересечений уровня
+    (наклонный ствол) берётся первое в записанном интервале каротажа.
     """
     pts = [p for p in ((event or {}).get("selection") or {}).get("points", []) if p.get("y") is not None]
     if not pts:
@@ -173,25 +255,31 @@ def pick_from_selection(event, panel: Panel) -> tuple[str, float] | None:
     if well is None:
         return None
     same = [p for p in pts if panel.well_at(float(p["x"])) == well]
-    tagged = []                          # номинальные глубины маркеров слоя выбора (с компенсацией радиуса захвата)
+    tagged, empty = [], False
     for p in same:
-        c = p.get("customdata")
-        if c is None or c == "":
+        c = _point_customdata(p)
+        if c is None:
             continue
-        tagged.append(float(c[0] if isinstance(c, (list, tuple)) else c))
-    md = md_at_depth(panel, well, float(np.median(tagged or [p["y"] for p in same])))   # прочие точки — по своей глубине
+        if len(c) > 1 and c[1]:                   # пустой ряд: уровень вне записанного интервала каротажа
+            empty = True
+            continue
+        tagged.append(float(c[0]))
+    if tagged:
+        return well, round(float(np.median(tagged)), 1)
+    if empty:
+        return None
+    md = md_at_depth(panel, well, float(np.median([p["y"] for p in same])))
     return None if md is None else (well, round(md, 1))
 
 
 def md_at_depth(panel: Panel, well: str, depth: float) -> float | None:
     """MD на глубине d шкалы или None: из нескольких пересечений уровня (наклонный ствол) — первое
     в записанном интервале каротажа, а вне интервала — ближайшее к его границе."""
-    mds = panel.md_at(well, depth)
-    if not mds:
+    frame = panel.well(well)
+    if frame.dmap is None:
         return None
-    a, b = panel.well(well).dmap.well.logged
-    inside = [m for m in mds if a <= m <= b]
-    return inside[0] if inside else min(mds, key=lambda m: min(abs(m - a), abs(m - b)))
+    hit = frame.dmap.md_in_logged(np.array([float(depth)]))[0]
+    return float(hit) if np.isfinite(hit) else None
 
 
 def drag_from_selection(event, panel: Panel) -> tuple[str, float, float] | None:

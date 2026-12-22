@@ -7,7 +7,6 @@
 """
 import io
 import json
-import math
 
 import numpy as np
 import pytest
@@ -20,7 +19,7 @@ pytest.importorskip("matplotlib")
 from retools.correlation.render_mpl import FOOTER_PT, HEADER_PT, MARGIN_CM, TRACK_CM  # noqa: E402
 from retools.correlation.render_mpl import figure as mpl_figure  # noqa: E402
 from retools.correlation.render_mpl import image_bytes, save_image, scale_to_mm  # noqa: E402
-from retools.correlation.render_plotly import GRIP_PX, PICK_COLS, PICK_HIT_PX, PICK_STEP  # noqa: E402
+from retools.correlation.render_plotly import GRIP_PX, PICK_COL_U, PICK_EMPTY, PICK_NEAR_PX, PICK_ROW_PX, PICK_SIZE, PICK_STEP  # noqa: E402
 from retools.correlation.render_plotly import drag_from_selection  # noqa: E402
 from retools.correlation.render_plotly import figure as plotly_figure  # noqa: E402
 from retools.correlation.render_plotly import survey_figure  # noqa: E402
@@ -76,23 +75,42 @@ def test_plotly_height_scales_with_depth(panel):
 
 
 def test_plotly_pick_layer(panel):
-    """В режиме отбивки в колонку глубины каждой скважины кладётся сетка прозрачных маркеров:
-    без них щелчок по пустому месту не выделяет точку, а Streamlit знает только выделения."""
+    """В режиме отбивки на каждой скважине лежит слой прозрачных маркеров: ряды через пиксель по всей высоте схемы
+    в нескольких колонках и маркеры вдоль кривых и ствола — plotly выделяет щелчком только маркеры, а Streamlit
+    знает только выделения. Маркер несёт в customdata MD кровли (тот же, что в подписи при наведении), ряды вне
+    каротажа — отдельные пустые маркеры, а сами линии наведение не перехватывают."""
     fig = plotly_figure(panel, pick_mode=True)
-    pickers = fig.data[len(panel.areas) + len(panel.lines):]
-    assert [t.name for t in pickers] == [f"выбор: {w.name}" for w in panel.wells]
+    picks = fig.data[:2 * len(panel.wells)]          # на скважину: пустые ряды и маркеры отбивки
+    rest = fig.data[len(picks):]
+    assert len(rest) == len(panel.areas) + len(panel.lines) and all(t.mode == "lines" for t in rest)
+    assert [t.name for t in picks] == [w.name for w in panel.wells for _ in range(2)]
+    assert all(t.hoverinfo == "skip" for t in rest)  # при равной близости plotly берёт более поздний слой: линии молчат
     assert fig.layout.dragmode == "zoom" and fig.layout.clickmode == "event+select"   # перетаскивание осталось увеличением
-    for tr, wf in zip(pickers, panel.wells):
-        xs, ys = np.asarray(tr.x, dtype=float), np.asarray(tr.y, dtype=float)
-        lo, hi = wf.dmap.well.logged
-        d_lo, d_hi = wf.dmap.d(np.array([lo, hi]))
-        assert ys.min() == pytest.approx(d_lo, abs=0.25) and ys.max() == pytest.approx(d_hi, abs=0.25)   # весь записанный интервал
-        n_rows = math.floor(((d_hi - d_lo) + PICK_STEP / 2) / PICK_STEP + 1e-6) + 1
-        assert len(np.unique(np.round(ys, 6))) == n_rows                                      # ряд через 25 см глубины
-        assert len(np.unique(xs)) == PICK_COLS and np.all((xs >= wf.u_depth[0]) & (xs <= wf.u_depth[1]))
-        assert tr.marker.color == "rgba(0,0,0,0)" and tr.hoverinfo == "none"   # прозрачный цвет: opacity=0 и «skip» plotly не видит
-        bias = PICK_HIT_PX / 3.2 - PICK_STEP / 2
-        assert np.allclose(tr.customdata, ys - bias)                          # номинальная глубина с компенсацией радиуса захвата
+    assert fig.layout.hoverdistance == -1                                           # ближайший маркер находится из любого места скважины
+    assert all(t.mode == "lines" for t in plotly_figure(panel).data)                # в остальных режимах слоя нет
+    step = max(PICK_STEP, PICK_ROW_PX / 3.2)
+    bias = PICK_NEAR_PX / 2 / 3.2 - step / 2                                        # середина промежутка, куда может попасть выбранный маркер
+    for (blank, main), wf in zip(zip(picks[::2], picks[1::2]), panel.wells):
+        for tr in (blank, main):
+            xs = np.asarray(tr.x, dtype=float)
+            assert tr.marker.color == "rgba(0,0,0,0)" and tr.marker.size == PICK_SIZE   # прозрачный цвет: opacity=0 и «skip» plotly не видит
+            assert tr.selected.marker.opacity == 0 and xs.min() >= wf.u0 and xs.max() <= wf.u1
+        by, bmd = np.asarray(blank.y, dtype=float), np.asarray(blank.customdata, dtype=float)
+        assert (bmd[:, 1] == PICK_EMPTY).all() and by.min() <= panel.d0 + step and by.max() >= panel.d1 - step   # вся высота схемы
+        xs, ys = np.asarray(main.x, dtype=float), np.asarray(main.y, dtype=float)
+        md, text = np.asarray(main.customdata, dtype=float), np.asarray(main.text, dtype=object)
+        assert "%{customdata[0]:.1f}" in main.hovertemplate and md.shape[1] == 1   # один столбец — MD кровли
+        assert np.allclose(wf.dmap.d(md[:, 0]), ys - bias, atol=0.05)                # MD кровли — того уровня, где встанет маркер
+        logged = wf.dmap.d(np.array(wf.dmap.well.logged))
+        grid = text == ""
+        assert ys[grid].min() >= min(float(logged.min()), panel.d0) - step          # ряды — по записанному интервалу каротажа
+        assert ys[grid].max() <= min(float(logged.max()), panel.d1) + step
+        cols = np.arange(wf.u0 + PICK_COL_U / 2, wf.u1 - PICK_COL_U / 2 + 1e-9, PICK_COL_U)
+        assert len(np.unique(np.round(xs[grid], 4))) == len(cols) >= 2               # колонки — по всей ширине скважины
+        assert len(np.unique(np.round(ys[grid], 4))) >= (ys[grid].max() - ys[grid].min()) / step - 1   # ряд через шаг
+        along = text[~grid]
+        assert len(along) >= 100 and all(t.startswith("<br>") for t in along)         # вдоль кривых и ствола — со второй строкой
+        assert any("GR" in t for t in along) and any("ствол" in t for t in along)
 
 
 def test_plotly_variant_is_dashed(variant):

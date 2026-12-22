@@ -10,7 +10,9 @@
 """
 from __future__ import annotations
 
+import json
 import tempfile
+import time
 from pathlib import Path
 
 import numpy as np
@@ -49,7 +51,10 @@ LINK_STEP = 5.0                                  # линии связи на с
 SHEETS = ("1:200", "1:500", "1:1000", "высота 24 см")
 NONE = "—"
 TOP_COLUMNS = ["Пласт", "Скважина", "MD, м"]
-SCHEME_MODES = ("просмотр", "отбивка кликом", "перенос кровли")     # переключатель «Работа со схемой»
+SCHEME_MODES = ("отбивка кликом", "просмотр", "перенос кровли")     # переключатель «Работа со схемой»: щелчок ставит кровлю
+AUTO_MARKER = "Кровля {}"                        # имя нового пласта при щелчке с пустым полем пласта
+PICK_REPEAT_S = 0.8                              # второй щелчок двойного в ту же точку за это время — не новая отбивка
+PICK_GRACE_S = 10.0                              # столько секунд после отбивки щелчок по прежней схеме ещё догоняет перерисовку
 
 
 def scheme_from_rows(rows, well_names, sources: dict | None = None) -> Scheme:
@@ -78,18 +83,26 @@ def _sig(s: Scheme) -> list[tuple]:
     return sorted((t.well, t.marker, round(t.md, 3), t.source) for t in s.tops)
 
 
+def auto_marker(scheme: Scheme) -> str:
+    """Имя для нового пласта, когда щелчок сделали с пустым полем: «Кровля N» с первым свободным номером."""
+    used = set(scheme.markers) | {t.marker for t in scheme.tops}
+    n = 1
+    while AUTO_MARKER.format(n) in used:
+        n += 1
+    return AUTO_MARKER.format(n)
+
+
 def apply_pick(scheme: Scheme, panel, event, marker: str) -> Top | None:
     """Отбивка по событию выбора на схеме: кровля marker в скважине и возвращает её (или None).
 
     Кровля пласта в скважине одна: если она уже отбита, щелчок переносит ближайшую
     к нему отбивку (в таблице можно оставить и два пересечения — тогда перенесётся ближайшее).
+    Пласт не назван — новый пласт получает имя «Кровля N» (auto_marker).
     """
-    marker = (marker or "").strip()
-    if not marker:
-        raise ValueError("укажите пласт, кровлю которого отбиваете")
     hit = pick_from_selection(event, panel)
     if hit is None:
         return None
+    marker = (marker or "").strip() or auto_marker(scheme)
     existing = [t for t in scheme.tops if t.well == hit[0] and t.marker == marker]
     if existing:
         scheme.remove(min(existing, key=lambda t: abs(t.md - hit[1])))
@@ -132,6 +145,60 @@ def _selection(event, key: str):
     return {"selection": sel} if sel else None
 
 
+def _has_event(selection) -> bool:
+    """В событии что-то есть: точки, рамка или контур (пустое событие Streamlit присылает тоже)."""
+    sel = (selection or {}).get("selection") or {}
+    return bool(sel.get("points") or sel.get("box") or sel.get("lasso"))
+
+
+def _event_sig(selection) -> str:
+    """Подпись события — по нему событие узнают, когда оно приходит повторно."""
+    return json.dumps((selection or {}).get("selection"), sort_keys=True, default=str)
+
+
+def _late_selection(current: str, state=None):
+    """Событие от прежней схемы, сделанное, пока её заменяли новой: (схема, событие) или None; схема —
+    (ключ, фигура, режим выделения), как source в _panel.
+
+    После отбивки схема перерисовывается с новым ключом, и ещё около секунды на экране стоит прежняя.
+    Щелчок по ней приходит с идентификатором прежнего виджета — прочесть его можно, только зарегистрировав
+    прежнюю схему ещё раз. Она регистрируется «вхолостую»: на месте одного слота, который сразу очищается.
+    """
+    state = st.session_state if state is None else state
+    done = state.setdefault("corr_done", {})
+    slot = st.empty()
+    for chart in reversed(state.get("corr_recent") or []):
+        key, fig, mode = chart
+        if key == current:
+            continue
+        try:
+            event = slot.plotly_chart(fig, use_container_width=True, key=key, config={"displaylogo": False},
+                                      on_select="rerun", selection_mode=mode)
+        finally:
+            slot.empty()                            # сама схема не нужна — только состояние её виджета
+        selection = _selection(event, key)
+        if _has_event(selection) and _event_sig(selection) != done.get(key):
+            return chart, selection
+    return None
+
+
+def _remember_charts(state, *charts: tuple) -> None:
+    """Схемы, которые могли получить щелчок до замены: последние две — столько одновременно бывает на экране.
+    Ключ у каждой свой: одной схемой нельзя регистрироваться дважды за прогон."""
+    fresh = {c[0]: c for c in charts}
+    recent = [c for c in state.get("corr_recent") or [] if c[0] not in fresh]
+    state.corr_recent = (recent + list(fresh.values()))[-2:]
+
+
+def _settle(state, source: tuple, current: tuple, selection) -> None:
+    """Событие обработано: запомнить его подпись и схемы, которые ещё могли получить щелчок, и сменить ключ —
+    новый виджет схемы начнёт без выделения."""
+    state.corr_done[source[0]] = _event_sig(selection)
+    _remember_charts(state, source, current)
+    state.corr_pick_time = time.monotonic()
+    state.corr_ver = state.get("corr_ver", 0) + 1
+
+
 def _reset(wells, schemes, source: str, warn: list[str]) -> None:
     state = st.session_state
     state.corr_wells, state.corr_load_warn, state.corr_source = wells, warn, source
@@ -142,6 +209,8 @@ def _reset(wells, schemes, source: str, warn: list[str]) -> None:
     state.corr_tops_ver = state.get("corr_tops_ver", 0) + 1
     state.corr_matchings = []                      # результаты сопоставления — к прежним скважинам, не к этим
     state.pop("corr_m_pick", None)
+    for name in ("corr_recent", "corr_done", "corr_pick_time", "corr_last_pick"):
+        state.pop(name, None)                      # события прежних схем больше не догоняют
 
 
 def _open_folder(folder: str) -> None:
@@ -278,9 +347,10 @@ def _tops(wells) -> Scheme:
                                       placeholder="например: кровля Ю1", key="corr_marker_input")
     marker = (state.get("corr_marker") or "").strip()
     if mode == "отбивка кликом":
-        st.caption("Щёлкните по колонке глубины скважины или по её кривой — кровля встанет на глубине щелчка "
-                   "(с шагом 0,25 м). Если эта кровля в скважине уже отбита — перенесётся. Точнее правьте число в таблице. "
-                   + (f"Сейчас отбивается: **«{marker}»**." if marker else "Пласт для новой отбивки ещё не указан."))
+        st.caption("Щёлкните в любом месте скважины — по колонке глубины, по кривой или рядом: под курсором показан MD, "
+                   "на котором встанет кровля. Если эта кровля в скважине уже отбита — щелчок перенесёт её. "
+                   + (f"Сейчас отбивается: **«{marker}»**." if marker else
+                      "Поле пласта пустое — каждый щелчок даёт новый пласт «Кровля N», переименуйте его в таблице."))
     elif mode == "перенос кровли":
         st.caption("Нажмите на линию кровли в скважине и тяните вверх или вниз — кровля встанет там, где вы отпустите "
                    "кнопку. Пласт указывать не нужно."
@@ -352,7 +422,7 @@ def _panel(wells, scheme, cfg: dict) -> None:
     notice = state.pop("corr_notice", None)         # итог переноса кровли: схему перерисовали — сообщение показываем здесь
     if notice:
         st.warning(notice)
-    mode = state.get("corr_mode", "просмотр")
+    mode = state.get("corr_mode", "отбивка кликом")
     pick_mode, drag_mode = mode == "отбивка кликом", mode == "перенос кровли"
     kind = "view"
     if pick_mode:
@@ -367,41 +437,57 @@ def _panel(wells, scheme, cfg: dict) -> None:
     elif drag_mode:          # рамка перетаскивания приходит рамкой (box), а строго вертикальная — контуром (lasso)
         kwargs.update(on_select="rerun", selection_mode=("box", "lasso"))
     event = st.plotly_chart(fig, **kwargs)          # схема сама задаёт поля и наведение — без ui_theme.style
+    if not (pick_mode or drag_mode):
+        st.caption(f"Шкала: {cfg['scale'].title}. Выделите прямоугольник — увеличение, двойной щелчок — сброс, "
+                   "инструмент «Рука» на панели — сдвиг. Наведите курсор на кривую — увидите значение, MD и TVD."
+                   " Отбить кровлю кликом или переставить её линию мышкой можно в режимах «отбивка кликом» и "
+                   "«перенос кровли» переключателя «Работа со схемой».")
+        return
+    source = (key, fig, kwargs["selection_mode"])   # схема, с которой пришло событие
+    selection = _selection(event, key)
+    if not _has_event(selection) and time.monotonic() - state.get("corr_pick_time", float("-inf")) < PICK_GRACE_S:
+        late = _late_selection(key, state)          # щелчок по прежней схеме, сделанный, пока её заменяли новой
+        if late is not None:
+            source, selection = late
+    if _has_event(selection) and _event_sig(selection) == state.setdefault("corr_done", {}).get(source[0]):
+        selection = None                           # это событие уже обработано — повторный прогон
     if pick_mode:
-        try:
-            added = apply_pick(scheme, panel, _selection(event, key), state.get("corr_marker", ""))
-        except ValueError as e:
-            st.warning(str(e))
-        else:
+        hit = pick_from_selection(selection, panel) if _has_event(selection) else None
+        if hit is not None:                         # щелчок по маркеру слоя отбивки
+            last = state.get("corr_last_pick")
+            state.corr_last_pick = (time.monotonic(), *hit)
+            repeat = last is not None and time.monotonic() - last[0] < PICK_REPEAT_S and tuple(last[1:]) == hit
+            added = None if repeat else apply_pick(scheme, panel, selection, state.get("corr_marker", ""))
             if added is not None:
-                state.corr_ver = state.get("corr_ver", 0) + 1      # новый ключ сбрасывает выделение — щелчок не повторится
                 state.corr_tops_ver = state.get("corr_tops_ver", 0) + 1
-                st.toast(f"Кровля «{added.marker}»: скважина {added.well}, MD {added.md:.2f} м")
-                st.rerun()
-    elif drag_mode:
-        selection = (_selection(event, key) or {}).get("selection") or {}
-        if selection.get("box") or selection.get("lasso"):         # было перетаскивание
+                if (state.get("corr_marker") or "").strip():
+                    st.toast(f"Кровля «{added.marker}»: скважина {added.well}, MD {added.md:.1f} м")
+                else:
+                    st.toast(f"Новый пласт «{added.marker}»: скважина {added.well}, MD {added.md:.1f} м. "
+                             "Имя задано автоматически — переименуйте его в таблице.")
+            _settle(state, source, (key, fig, kwargs["selection_mode"]), selection)
+            st.rerun()
+    else:
+        shapes = (selection or {}).get("selection") or {}
+        if shapes.get("box") or shapes.get("lasso"):         # было перетаскивание
             try:
-                moved = move_pick(scheme, panel, {"selection": selection}, state.get("corr_marker", ""), cfg["px_per_m"])
+                moved = move_pick(scheme, panel, selection, state.get("corr_marker", ""), cfg["px_per_m"])
             except ValueError as e:
                 state.corr_notice = str(e)
             else:
                 if moved is not None:
                     state.corr_tops_ver = state.get("corr_tops_ver", 0) + 1
                     st.toast(f"Кровля «{moved.marker}» переставлена: скважина {moved.well}, MD {moved.md:.2f} м")
-            state.corr_ver = state.get("corr_ver", 0) + 1            # новый ключ: рамка перетаскивания уйдёт со схемы
+            _settle(state, source, (key, fig, kwargs["selection_mode"]), selection)
             st.rerun()
     if drag_mode:
         st.caption(f"Шкала: {cfg['scale'].title}. Тяните линию кровли вверх или вниз, чтобы переставить её. Рамка и щелчки "
                    "в этом режиме не увеличивают: масштаб — кнопками «+» и «−» на панели графика, двойной щелчок — сброс. "
                    "Наведите курсор на кривую — увидите значение, MD и TVD.")
     else:
-        hint = ""                                   # в режиме отбивки подсказка уже есть над таблицей кровель
-        if not pick_mode:
-            hint = (" Отбить кровлю кликом или переставить её линию мышкой можно в режимах «отбивка кликом» и "
-                    "«перенос кровли» переключателя «Работа со схемой».")
-        st.caption(f"Шкала: {cfg['scale'].title}. Выделите прямоугольник — увеличение, двойной щелчок — сброс, "
-                   "инструмент «Рука» на панели — сдвиг. Наведите курсор на кривую — увидите значение, MD и TVD." + hint)
+        st.caption(f"Шкала: {cfg['scale'].title}. Щёлкните по скважине — кровля встанет на MD, который показан под курсором. "
+                   "Выделите прямоугольник — увеличение, двойной щелчок — сброс (начинается с щелчка, так что ставит "
+                   "и кровлю — лишнюю строку удалите в таблице), инструмент «Рука» на панели — сдвиг.")
 
 
 def _survey(wells) -> None:
@@ -759,7 +845,8 @@ def render() -> None:
         st.info("Откройте каротаж и инклинометрию из папки или файлами — либо посмотрите демо-пример: три "
                 "синтетические скважины, у которых кровли известны заранее.")
         return
-    st.caption(f"Данные: {state.get('corr_source', '')}")
+    source = state.get("corr_source", "").replace("\\", "\\\\")   # иначе Markdown съедает «\» перед точкой: «C:\Users\User.zcode»
+    st.caption(f"Данные: {source}")
     for msg in state.get("corr_load_warn", []):
         st.warning(msg)
     for w in wells:

@@ -145,15 +145,61 @@ class DepthMap:
             d = np.interp(d, [t - big, t, b, b + big], [-big, 0.0, self.scale.span, self.scale.span + big])
         return d
 
-    def md_at(self, d: float) -> list[float]:
-        """MD, соответствующие экранной глубине (в наклонном стволе уровень может проходить несколько раз)."""
-        if self.scale.kind == "md":
-            return [float(d)]
+    def _inverse(self) -> tuple[np.ndarray, np.ndarray]:
+        """Сетка (MD, экранная глубина) для обратного поиска — строится один раз."""
         if self._grid is None:
             lo, hi = (float(self.well.traj.md[0]), float(self.well.traj.md[-1])) if self.well.traj else self.well.md_range
             md = np.linspace(lo, hi, max(int((hi - lo) / 0.05) + 2, 4))
             self._grid = (md, self.d(md))
-        return [float(v) for v in _crossings(self._grid[0], self._grid[1], d)]
+        return self._grid
+
+    def md_at(self, d: float) -> list[float]:
+        """MD, соответствующие экранной глубине (в наклонном стволе уровень может проходить несколько раз)."""
+        if self.scale.kind == "md":
+            return [float(d)]
+        md, dd = self._inverse()
+        return [float(v) for v in _crossings(md, dd, d)]
+
+    def md_in_logged(self, d) -> np.ndarray:
+        """MD на экранных глубинах d — сразу для массива уровней: первое пересечение уровня в записанном
+        интервале каротажа, а если интервал уровень не пересекает — ближайшее к его границе; NaN — уровень
+        вне ствола. Нужно слою отбивки, где MD считается на каждом ряду сетки."""
+        d = np.asarray(d, dtype=float)
+        if self.scale.kind == "md":
+            return d.astype(float)
+        md, dd = self._inverse()
+        if not np.all(np.diff(dd) >= 0):                 # ствол с подъёмом: уровень может проходить несколько раз
+            out = [_first_in_logged(_crossings(md, dd, float(v)), self.well.logged) for v in d.ravel()]
+            return np.array(out).reshape(d.shape)
+        hit = _interp_first(dd, md, d)                   # ствол только уходит вниз: уровень пересекается один раз
+        hit[(d < dd[0]) | (d > dd[-1])] = np.nan
+        return hit
+
+
+def _first_in_logged(mds, logged: tuple[float, float]) -> float:
+    """Из пересечений уровня — первое в записанном интервале, а вне его — ближайшее к границе; пусто — NaN."""
+    a, b = logged
+    mds = [float(m) for m in mds]                  # на входе бывает массив: пустой массив нельзя проверить через not
+    inside = [m for m in mds if a <= m <= b]
+    if inside:
+        return inside[0]
+    if not mds:
+        return float("nan")
+    return min(mds, key=lambda m: min(abs(m - a), abs(m - b)))
+
+
+def _interp_first(xp: np.ndarray, fp: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """Линейная интерполяция fp по неубывающему xp; для x, равного нескольким xp подряд (горизонтальный
+    участок ствола), — первое из них."""
+    i = np.searchsorted(xp, x, side="left")
+    out = np.full(len(x), np.nan)
+    exact = (i < len(xp)) & (xp[np.minimum(i, len(xp) - 1)] == x)
+    out[exact] = fp[i[exact]]
+    lo = i - 1
+    between = ~exact & (i > 0) & (i < len(xp))
+    li = lo[between]
+    out[between] = fp[li] + (x[between] - xp[li]) * (fp[li + 1] - fp[li]) / (xp[li + 1] - xp[li])
+    return out
 
 
 @dataclass(frozen=True)
