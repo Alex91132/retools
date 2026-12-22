@@ -1,15 +1,19 @@
 # -*- coding: utf-8 -*-
-"""CLI retools: расчёт добычи, факторный анализ, PVT-свойства.
+"""CLI retools: расчёт добычи, факторный анализ, PVT-свойства, корреляционные схемы.
 
 Использование:
     python -m retools calc --book RE_Tools.xlsm --well 1 --months 60
     python -m retools calc --perm 250 --h 20 --phi 0.18 --sw 0.3 --pres 110 --pwf 50
     python -m retools fa --base 200,10,150,80,120 --new 210,0,170,90,110
     python -m retools pvt --pressure 110
+    python -m retools corr panel скв1.las скв1.dev скв2.las скв2.dev --out схема.pdf --sheet 1:500
+    python -m retools corr survey скв1.dev скв2.dev
 
 calc — порт листов «Рейтинг ГТМ» и «Расчёт добычи» (retools.gtm_calc): строка
 рейтинга по одной скважине и её помесячный расчёт — истощаемая и заводняемая
 части пласта, ППД, остановка по минимальному Qн и предельной обводнённости.
+corr — корреляционные схемы (retools.correlation): чтение LAS и инклинометрии,
+перевод MD → TVD и картинка схемы; графические библиотеки — extra [plot].
 """
 import argparse
 import datetime as dt
@@ -159,14 +163,100 @@ def cmd_pvt(args):
     return 0
 
 
+def _corr_panel(args) -> int:
+    """Схема картинкой из файлов кароттажа и инклинометрии."""
+    import numpy as np
+
+    from .correlation import build_panel, load_wells, read_schemes
+    from .correlation.panel import default_tracks
+    from .correlation.render_mpl import save_image
+    try:
+        wells, warn = load_wells(args.files)
+        if not wells:                             # объясняем, почему пусто: сообщения о каждом файле — здесь
+            raise ValueError("не удалось прочесть ни одного кароттажа (.las)" + ("\n  " + "\n  ".join(warn) if warn else ""))
+        schemes = read_schemes(args.tops) if args.tops else []
+        panel = build_panel(wells, schemes[0] if schemes else None, scale=args.scale,
+                            order=[s.strip() for s in args.order.split(",") if s.strip()] if args.order else None,
+                            depth_range=tuple(args.range) if args.range else None, spacing=args.spacing,
+                            tracks=default_tracks({r for w in wells for r in w.roles}, args.gr_cut),
+                            show_traj=not args.no_traj, variants=[(s, "") for s in schemes[1:]])
+        path = save_image(panel, args.out, scale=args.sheet, dpi=args.dpi)
+    except (ValueError, OSError, KeyError, ImportError) as e:
+        print(f"Ошибка: {e}")
+        return 1
+    for msg in warn + panel.warnings:
+        print(f"Предупреждение: {msg}")
+    print(f"{'Скважина':<20} {'KB, м':>7} {'Кароттаж MD, м':>18} {'TVD, м':>18}")
+    for w in wells:
+        a, b = w.logged
+        t = w.tvd(np.array([a, b]))
+        print(f"{w.name:<20} {w.kb if w.kb is not None else float('nan'):>7.2f} {a:>8.1f}–{b:<9.1f} {t[0]:>8.2f}–{t[1]:<9.2f}")
+    print(f"\nСхема: {path} ({path.stat().st_size // 1024} КБ); шкала {panel.scale.title}, "
+          f"интервал {panel.d0:.1f}–{panel.d1:.1f} м, скважин: {len(wells)}")
+    return 0
+
+
+def _corr_survey(args) -> int:
+    """Проверка инклинометрии: сводка, замечания, таблица точек."""
+    from .correlation.io import read_dev
+    from .correlation.trajectory import Trajectory
+    status = 0
+    for f in args.files:
+        try:
+            t = Trajectory.from_survey(read_dev(f))
+        except ValueError as e:
+            print(f"Ошибка: {e}")
+            status = 1
+            continue
+        dl = t.dls()
+        head = (f"{t.name}: {len(t.md)} точек, MD {t.md[0]:.0f}–{t.md[-1]:.0f} м, TD {t.tvd[-1]:.2f} м TVD, "
+                f"отход {float(t.departure(t.td)[0]):.0f} м, KB {t.kb:g} м")
+        if not math.isnan(t.x0):
+            head += f", устье X {t.x0:.0f} Y {t.y0:.0f}"
+        print("\n" + head)
+        if len(dl):
+            print(f"макс. зенит {t.incl.max():.1f}°, макс. интенсивность искривления {dl.max():.2f}°/30 м "
+                  f"на MD {t.md[int(dl.argmax())]:.0f} м")
+        for msg in t.notes:
+            print(f"  заметка: {msg}")
+        for msg in t.check():
+            if msg not in t.notes:
+                print(f"  ! {msg}")
+        rows = t.rows()
+        idx = range(len(rows)) if args.all else sorted({0, 1, 2, len(rows) - 2, len(rows) - 1}
+                                                       | ({int(dl.argmax())} if len(dl) else set()))
+        shown, prev = [], None
+        for i in idx:
+            if prev is not None and i > prev + 1:
+                shown.append(None)                                # пропуск между началом, концом и вершиной DLS
+            shown.append(rows[i])
+            prev = i
+        print(f"  {'MD, м':>8} {'TVD, м':>9} {'АО, м':>9} {'X, м':>12} {'Y, м':>12} {'Зенит, °':>8} {'Азимут, °':>9} "
+              f"{'DLS':>6}  (DLS — от точки до следующей)")
+        for r in shown:
+            if r is None:
+                print("  ...")
+                continue
+            dls = "—" if r["DLS, °/30 м"] is None else f"{r['DLS, °/30 м']:.2f}"
+            print(f"  {r['MD, м']:>8.0f} {r['TVD, м']:>9.2f} {r['АО, м']:>9.2f} {r['X, м']:>12.1f} {r['Y, м']:>12.1f} "
+                  f"{r['Зенит, °']:>8.2f} {r['Азимут, °']:>9.2f} {dls:>6}")
+    return status
+
+
+def cmd_corr(args):
+    """Корреляционные схемы скважин."""
+    return {"panel": _corr_panel, "survey": _corr_survey}[args.corr_command](args)
+
+
 def cmd_info(args):
     """Информация о пакете."""
     import retools
     print(f"retools {retools.__version__}")
-    print("Порт расчётника RE Tools (Excel/VBA) на Python.")
-    print("Модули: rigis, completion, forecast, gtm_calc, fa, jd, cpvt, pvt_mbe, pallets")
+    print("Порт расчётника RE Tools (Excel/VBA) на Python; корреляционные схемы скважин.")
+    print("Модули: rigis, completion, forecast, gtm_calc, fa, jd, cpvt, pvt_mbe, pallets, correlation")
     print("\nКоманды:")
     print("  calc  — профиль добычи: рейтинг ГТМ и «Расчёт добычи»")
+    print("  corr  — корреляционные схемы: panel (картинка), survey (проверка инклинометрии)")
     print("  fa    — факторный анализ отклонений Qн")
     print("  pvt   — PVT-свойства при заданном давлении")
     print("  info  — эта справка")
@@ -229,6 +319,26 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pvt = sub.add_parser("pvt", help="PVT-свойства")
     p_pvt.add_argument("--pressure", type=float, default=110, help="давление, атм")
 
+    # corr: корреляционные схемы
+    p_corr = sub.add_parser("corr", help="корреляционные схемы скважин: кароттаж LAS и инклинометрия .dev")
+    c_sub = p_corr.add_subparsers(dest="corr_command")
+    p_cp = c_sub.add_parser("panel", help="схема картинкой: PNG, SVG или PDF")
+    p_cp.add_argument("files", nargs="+", help="файлы .las (кароттаж) и .dev (инклинометрия); пары подбираются по имени скважины")
+    p_cp.add_argument("--tops", help="отметки кровель: JSON или CSV (второй и следующие варианты рисуются пунктиром)")
+    p_cp.add_argument("--scale", choices=("md", "tvd", "ao"), default="tvd", help="шкала глубины (по умолчанию tvd)")
+    p_cp.add_argument("--order", help="скважины слева направо через запятую (по умолчанию — как заданы)")
+    p_cp.add_argument("--range", type=float, nargs=2, metavar=("ВЕРХ", "НИЗ"), help="интервал глубины, м")
+    p_cp.add_argument("--spacing", choices=("equal", "distance"), default="equal",
+                      help="интервалы между скважинами: equal — равные, distance — по расстоянию вдоль разреза")
+    p_cp.add_argument("--gr-cut", type=float, default=None, help="отсечка ГК, API: ниже неё полоса коллектора")
+    p_cp.add_argument("--no-traj", action="store_true", help="без колонки ствола")
+    p_cp.add_argument("--sheet", default=None, help="вертикальный масштаб листа: 1:200, 1:500, 1:1000 (без него — высота 24 см)")
+    p_cp.add_argument("--dpi", type=int, default=150, help="разрешение PNG, точек на дюйм листа (по умолчанию 150)")
+    p_cp.add_argument("--out", default="корреляционная_схема.png", help="файл картинки: .png, .svg или .pdf")
+    p_cs = c_sub.add_parser("survey", help="проверка инклинометрии: сводка и замечания")
+    p_cs.add_argument("files", nargs="+", help="файлы .dev")
+    p_cs.add_argument("--all", action="store_true", help="все точки инклинометрии, а не выборка")
+
     sub.add_parser("info", help="справка")
     return parser
 
@@ -239,8 +349,12 @@ def main(argv=None):
     if not args.command:
         parser.print_help()
         return 0
+    if args.command == "corr" and not args.corr_command:
+        print("Команды corr:\n  panel   — схема картинкой (PNG, SVG, PDF)\n  survey  — проверка инклинометрии\n\n"
+              "Пример:\n  python -m retools corr panel скв1.las скв1.dev скв2.las скв2.dev --out схема.pdf --sheet 1:500")
+        return 0
 
-    handlers = {"calc": cmd_calc, "fa": cmd_fa, "pvt": cmd_pvt, "info": cmd_info}
+    handlers = {"calc": cmd_calc, "fa": cmd_fa, "pvt": cmd_pvt, "corr": cmd_corr, "info": cmd_info}
     return handlers[args.command](args)
 
 

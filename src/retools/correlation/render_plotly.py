@@ -1,0 +1,185 @@
+# -*- coding: utf-8 -*-
+"""Интерактивная схема на plotly: одна пара осей (u — по горизонтали, d — по вертикали, растёт вниз).
+
+Линии, заливки и подписи уже посчитаны в panel.py — здесь только отрисовка и
+всплывающие подписи со значениями кривых.
+
+Отбивка кровли кликом. Streamlit передаёт на сервер только событие plotly_selected,
+а при щелчке оно возникает, когда под курсором есть маркер (щелчок по кривой даёт ту же
+скважину и глубину, но в пустой колонке глубины поймать нечего). Поэтому в режиме отбивки
+в колонку глубины каждой скважины кладётся сетка прозрачных маркеров через PICK_STEP метров.
+Их нельзя делать невидимыми через opacity=0 или hoverinfo="skip" — plotly перестаёт их
+видеть; и нельзя крупными — из нескольких маркеров под курсором он берёт самый нижний.
+Этот сдвиг компенсируется: маркер несёт в customdata номинальную глубину (подробности у PICK_HIT_PX).
+Перетаскивание остаётся увеличением и в режиме отбивки — чтобы не переключать инструмент.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from .panel import Panel
+
+PICK_STEP = 0.25                              # шаг маркеров выбора по глубине схемы, м
+PICK_COLS = 5                                 # вертикальных рядов маркеров в колонке глубины
+PICK_SIZE = 3                                 # размер маркера, px
+# Радиус захвата маркера, px (измерено в браузере): из маркеров под курсором plotly выделяет
+# самый нижний, то есть лежащий на PICK_HIT_PX ниже щелчка (± полшага сетки). Поэтому маркер
+# ставится на глубину y, а в customdata несёт y − (PICK_HIT_PX/px_per_m − PICK_STEP/2).
+PICK_HIT_PX = 2.9
+
+
+def _go():
+    try:
+        import plotly.graph_objects as go
+    except ImportError as e:                  # plotly — необязательная зависимость (extra [plot])
+        raise ImportError("для интерактивной схемы нужен plotly: pip install \"retools[plot]\"") from e
+    return go
+
+
+def _rgba(hex_color: str, alpha: float) -> str:
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({r},{g},{b},{alpha:.2f})"
+
+
+def _hover(line) -> list[str] | None:
+    m = line.meta
+    if not m:
+        return None
+    md = np.asarray(m.get("md"), dtype=float)
+    if "values" not in m:
+        return None
+    tvd = np.asarray(m.get("tvd", np.full(len(md), np.nan)), dtype=float)
+    v = np.asarray(m["values"], dtype=float)
+    out = []
+    for a, b, x in zip(md, tvd, v):
+        val = f"{x:.4g}" if math.isfinite(x) else "—"
+        tv = f" · TVD {b:.1f} м" if math.isfinite(b) else ""
+        out.append(f"{m.get('curve', m.get('name', ''))}: {val} {m.get('unit', '')}<br>MD {a:.1f} м{tv}"
+                   if m.get("unit") else f"{m.get('name', '')}: {val} м<br>MD {a:.1f} м{tv}")
+    return out
+
+
+def figure(panel: Panel, pick_mode: bool = False, px_per_m: float = 3.2, title: str = ""):
+    """Figure plotly по раскладке. pick_mode — включить выделение точек (для отбивки кровель)."""
+    go = _go()
+    fig = go.Figure()
+    for a in panel.areas:
+        fig.add_trace(go.Scatter(x=a.u, y=a.d, mode="lines", fill="toself", fillcolor=_rgba(a.color, a.alpha),
+                                 line=dict(width=0), hoverinfo="skip", showlegend=False))
+    for ln in panel.lines:
+        fig.add_trace(go.Scatter(x=ln.u, y=ln.d, mode="lines", line=dict(color=ln.color, width=ln.width * 0.9,
+                                                                         dash=ln.dash or "solid"),
+                                 hoverinfo="text", text=_hover(ln), showlegend=False, connectgaps=False))
+    if pick_mode:                             # слой выбора: прозрачные маркеры сеткой по колонке глубины
+        for wf in panel.wells:
+            if wf.dmap is None:
+                continue
+            logged = wf.dmap.d(np.array(wf.dmap.well.logged))
+            rows = np.arange(max(float(logged.min()), panel.d0), min(float(logged.max()), panel.d1) + PICK_STEP / 2, PICK_STEP)
+            if not len(rows):
+                continue
+            cols = np.linspace(wf.u_depth[0] + 0.08, wf.u_depth[1] - 0.08, PICK_COLS)
+            bias = PICK_HIT_PX / px_per_m - PICK_STEP / 2      # на столько ниже щелчка встанет выделенный маркер
+            fig.add_trace(go.Scatter(x=np.tile(cols, len(rows)), y=np.repeat(rows, PICK_COLS), mode="markers",
+                                     customdata=np.repeat(rows - bias, PICK_COLS),
+                                     marker=dict(size=PICK_SIZE, color="rgba(0,0,0,0)"), hoverinfo="none",
+                                     hoverlabel=dict(bgcolor="#ffffff", bordercolor="#ffffff", font=dict(color="#ffffff")),
+                                     selected=dict(marker=dict(opacity=0.0)), showlegend=False,
+                                     name=f"выбор: {wf.name}"))
+    fig.update_layout(
+        template="plotly_white", margin=dict(l=10, r=10, t=70, b=50),
+        height=int(min(max((panel.d1 - panel.d0) * px_per_m, 420.0), 1700.0)) + 120,
+        hovermode="closest", hoverdistance=30,
+        xaxis=dict(range=[-0.03, panel.width + 0.03], visible=False, fixedrange=True, zeroline=False),
+        yaxis=dict(range=[panel.d1, panel.d0], visible=False, zeroline=False),
+        dragmode="zoom",                       # выделение прямоугольником не нужно: клик и так выделяет ближайший маркер
+        clickmode="event+select" if pick_mode else "event",
+        newselection=dict(line=dict(color="#b33a1f", width=1, dash="dot")),
+        title=title or None,
+    )
+    for b in panel.boxes:
+        fig.add_shape(type="rect", x0=b.u0, x1=b.u1, y0=b.d0, y1=b.d1, line=dict(color=b.color, width=1),
+                      fillcolor="rgba(0,0,0,0)", layer="above")
+    ann = []
+    for t in panel.texts:
+        ann.append(dict(x=t.u, y=t.d, xref="x", yref="y", text=f"<b>{t.text}</b>" if t.bold else t.text, showarrow=False,
+                        font=dict(size=t.size, color=t.color), xanchor=t.anchor, yanchor="bottom" if t.lift else "middle",
+                        textangle=t.rot, yshift=2 if t.lift else 0,
+                        bgcolor="rgba(255,255,255,0.8)" if t.halo else None, borderpad=1 if t.halo else 0))
+    for t in panel.headers:                    # имена скважин — выше, названия дорожек — под ними
+        ann.append(dict(x=t.u, y=1.0, xref="x", yref="paper", text=f"<b>{t.text}</b>" if t.bold else t.text,
+                        showarrow=False, font=dict(size=t.size, color=t.color), xanchor=t.anchor,
+                        yanchor="bottom", yshift=22 if t.bold else 5))
+    for t in panel.footers:
+        ann.append(dict(x=t.u, y=0.0, xref="x", yref="paper", text=t.text, showarrow=False,
+                        font=dict(size=t.size, color=t.color), xanchor=t.anchor, yanchor="top", yshift=-3))
+    fig.update_layout(annotations=ann)
+    return fig
+
+
+def pick_from_selection(event, panel: Panel) -> tuple[str, float] | None:
+    """(скважина, MD) по событию выбора plotly.
+
+    Годится любая выделенная точка: u даёт скважину, глубина — номинал из customdata
+    (маркеры слоя выбора) или координата d (точки кривых и ствола); если точек несколько,
+    берётся медиана. Из нескольких пересечений уровня (наклонный ствол) берётся первое
+    в записанном интервале кароттажа.
+    """
+    pts = [p for p in ((event or {}).get("selection") or {}).get("points", []) if p.get("y") is not None]
+    if not pts:
+        return None
+    try:
+        well = panel.well_at(float(pts[0]["x"]))
+    except (TypeError, ValueError):
+        return None
+    if well is None:
+        return None
+    same = [p for p in pts if panel.well_at(float(p["x"])) == well]
+    tagged = []                          # номинальные глубины маркеров слоя выбора (с компенсацией радиуса захвата)
+    for p in same:
+        c = p.get("customdata")
+        if c is None or c == "":
+            continue
+        tagged.append(float(c[0] if isinstance(c, (list, tuple)) else c))
+    mds = panel.md_at(well, float(np.median(tagged or [p["y"] for p in same])))     # прочие точки — по своей глубине
+    if not mds:
+        return None
+    a, b = panel.well(well).dmap.well.logged
+    inside = [m for m in mds if a <= m <= b]
+    md = inside[0] if inside else min(mds, key=lambda m: min(abs(m - a), abs(m - b)))
+    return well, round(md, 1)
+
+
+def survey_figure(traj, name: str = ""):
+    """Проверка инклинометрии: ствол (TVD от отхода) и зенитный угол с интенсивностью искривления.
+
+    DLS — на правой оси второго графика, обе оси начинаются от нуля и накрывают данные
+    (у вертикальной скважины нулевые линии остаются на виду).
+    """
+    from plotly.subplots import make_subplots
+
+    go = _go()
+    dl = np.full(len(traj.md), np.nan)
+    dl[1:] = traj.dls()                       # первая точка — с чем сравнивать нечего
+    fig = make_subplots(rows=1, cols=2, specs=[[{"secondary_y": False}, {"secondary_y": True}]],
+                        subplot_titles=("Ствол: TVD от отхода", "Зенитный угол и DLS"))
+    dep = traj.departure(traj.md)
+    pad = max(float(dep.max()) * 0.03, 10.0)  # вертикальный ствол не должен прятаться под осью
+    fig.add_trace(go.Scatter(x=dep, y=traj.tvd, mode="lines", name="ствол", customdata=np.column_stack([traj.md]),
+                             hovertemplate="MD %{customdata[0]:.0f} м<br>TVD %{y:.1f} м<br>отход %{x:.0f} м"
+                                           "<extra>" + name + "</extra>"), 1, 1)
+    fig.add_trace(go.Scatter(x=traj.md, y=traj.incl, mode="lines", name="зенит, °"), 1, 2)
+    fig.add_trace(go.Scatter(x=traj.md, y=dl, mode="lines", name="DLS, °/30 м"), 1, 2, secondary_y=True)
+    fig.update_yaxes(autorange="reversed", title="TVD, м", row=1, col=1)
+    fig.update_xaxes(title="отход, м", range=[-pad, float(dep.max()) + pad], row=1, col=1)
+    fig.update_xaxes(title="MD, м", row=1, col=2)
+    fig.update_yaxes(title="", range=[0.0, max(10.0, float(np.nanmax(traj.incl)) * 1.1)], row=1, col=2)
+    fig.update_yaxes(title="DLS, °/30 м", showgrid=False, range=[0.0, max(6.0, float(np.nanmax(dl)) * 1.1)], secondary_y=True)
+    return fig
+
+
+__all__ = ["figure", "pick_from_selection", "survey_figure"]

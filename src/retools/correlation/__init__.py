@@ -1,0 +1,22 @@
+# -*- coding: utf-8 -*-
+"""Корреляционные схемы скважин: кароттаж (LAS), инклинометрия (.dev), кровли пластов.
+
+Здесь ядро без графических библиотек: чтение файлов, траектория, шкалы глубины,
+раскладка схемы и отбивки. Отрисовку импортируют явно — render_plotly (интерактив)
+и render_mpl (картинка для отчётов); plotly и matplotlib — необязательные (extra [plot]).
+"""
+from .demo import MARKERS, STEP, demo_tops, demo_wells
+from .io import Las, Survey, read_dev, read_las
+from .panel import DepthMap, DepthScale, Panel, TrackSpec, build_panel, default_tracks, fit_limits
+from .tops import FORMAT, Scheme, Top, merge_markers, read_schemes, scheme_csv, schemes_json
+from .trajectory import Trajectory, min_curvature
+from .well import ROLES, ROLE_NAME, ROLE_TITLE, ROLE_UNIT, Well, guess_roles, load_wells
+
+__all__ = [
+    "Las", "Survey", "read_las", "read_dev",
+    "Trajectory", "min_curvature",
+    "ROLES", "ROLE_NAME", "ROLE_TITLE", "ROLE_UNIT", "Well", "guess_roles", "load_wells",
+    "FORMAT", "Top", "Scheme", "read_schemes", "schemes_json", "scheme_csv", "merge_markers",
+    "DepthScale", "DepthMap", "TrackSpec", "Panel", "build_panel", "default_tracks", "fit_limits",
+    "MARKERS", "STEP", "demo_tops", "demo_wells",
+]
