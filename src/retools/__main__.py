@@ -8,17 +8,21 @@
     python -m retools pvt --pressure 110
     python -m retools corr panel скв1.las скв1.dev скв2.las скв2.dev --out схема.pdf --sheet 1:500
     python -m retools corr survey скв1.dev скв2.dev
+    python -m retools corr match скв1.las скв1.dev скв2.las скв2.dev --source 1 --target 2 --tops кровли.json --out авто.json
+    python -m retools corr layers скв1.las скв1.dev скв2.las скв2.dev --tops кровли.json --out таблица.xlsx
 
 calc — порт листов «Рейтинг ГТМ» и «Расчёт добычи» (retools.gtm_calc): строка
 рейтинга по одной скважине и её помесячный расчёт — истощаемая и заводняемая
 части пласта, ППД, остановка по минимальному Qн и предельной обводнённости.
 corr — корреляционные схемы (retools.correlation): чтение LAS и инклинометрии,
-перевод MD → TVD и картинка схемы; графические библиотеки — extra [plot].
+перевод MD → TVD, картинка схемы, проверка инклинометрии, сопоставление скважин
+по кривой с переносом кровель (черновик), таблица пластов; графические библиотеки — extra [plot].
 """
 import argparse
 import datetime as dt
 import math
 import sys
+from pathlib import Path
 
 from .cpvt import CPVT
 from .fa import Scenario, decompose
@@ -163,17 +167,26 @@ def cmd_pvt(args):
     return 0
 
 
+def _corr_load(args):
+    """Скважины из файлов; отсутствующий файл — сообщением по-русски, а не системной ошибкой."""
+    from .correlation import load_wells
+    try:
+        return load_wells(args.files)
+    except FileNotFoundError as e:
+        raise ValueError(f"файл «{e.filename}» не найден") from None
+
+
 def _corr_panel(args) -> int:
-    """Схема картинкой из файлов кароттажа и инклинометрии."""
+    """Схема картинкой из файлов каротажа и инклинометрии."""
     import numpy as np
 
-    from .correlation import build_panel, load_wells, read_schemes
+    from .correlation import build_panel, read_schemes
     from .correlation.panel import default_tracks
     from .correlation.render_mpl import save_image
     try:
-        wells, warn = load_wells(args.files)
+        wells, warn = _corr_load(args)
         if not wells:                             # объясняем, почему пусто: сообщения о каждом файле — здесь
-            raise ValueError("не удалось прочесть ни одного кароттажа (.las)" + ("\n  " + "\n  ".join(warn) if warn else ""))
+            raise ValueError("не удалось прочесть ни одного каротажа (.las)" + ("\n  " + "\n  ".join(warn) if warn else ""))
         schemes = read_schemes(args.tops) if args.tops else []
         panel = build_panel(wells, schemes[0] if schemes else None, scale=args.scale,
                             order=[s.strip() for s in args.order.split(",") if s.strip()] if args.order else None,
@@ -186,12 +199,12 @@ def _corr_panel(args) -> int:
         return 1
     for msg in warn + panel.warnings:
         print(f"Предупреждение: {msg}")
-    print(f"{'Скважина':<20} {'KB, м':>7} {'Кароттаж MD, м':>18} {'TVD, м':>18}")
+    print(f"{'Скважина':<20} {'KB, м':>7} {'Каротаж MD, м':>18} {'TVD, м':>18}")
     for w in wells:
         a, b = w.logged
         t = w.tvd(np.array([a, b]))
         print(f"{w.name:<20} {w.kb if w.kb is not None else float('nan'):>7.2f} {a:>8.1f}–{b:<9.1f} {t[0]:>8.2f}–{t[1]:<9.2f}")
-    print(f"\nСхема: {path} ({path.stat().st_size // 1024} КБ); шкала {panel.scale.title}, "
+    print(f"\nСхема: {path} ({_size_text(path.stat().st_size)}); шкала {panel.scale.title}, "
           f"интервал {panel.d0:.1f}–{panel.d1:.1f} м, скважин: {len(wells)}")
     return 0
 
@@ -243,9 +256,131 @@ def _corr_survey(args) -> int:
     return status
 
 
+def _corr_wells(args):
+    """Скважины из файлов и варианты схемы — общее начало команд match и layers (--order есть только у layers)."""
+    from .correlation import read_schemes
+    wells, warn = _corr_load(args)
+    if not wells:
+        raise ValueError("не удалось прочесть ни одного каротажа (.las)" + ("\n  " + "\n  ".join(warn) if warn else ""))
+    schemes = read_schemes(args.tops) if args.tops else []
+    if getattr(args, "order", None):
+        names = [x.strip() for x in args.order.split(",") if x.strip()]
+        if sorted(names) != sorted(w.name for w in wells):
+            raise ValueError("--order должен перечислять все скважины: " + ", ".join(w.name for w in wells))
+        wells = [next(w for w in wells if w.name == n) for n in names]
+    return wells, warn, schemes
+
+
+def _corr_match(args) -> int:
+    """Сопоставление двух скважин по кривой: оценка и перенесённые кровли (черновик)."""
+    from .correlation import Scheme, match_report, run_matching, scheme_csv, schemes_json, transferred_scheme
+    try:
+        wells, warn, schemes = _corr_wells(args)
+        by = {w.name: w for w in wells}
+        for name, what in ((args.source, "источника"), (args.target, "цели")):
+            if name not in by:
+                raise ValueError(f"скважины {what} «{name}» нет среди прочитанных: " + ", ".join(by))
+        scheme = schemes[0] if schemes else Scheme("основная")
+        m = run_matching(by[args.source], by[args.target], scheme, args.role, args.scale, None, args.max_shift, args.band,
+                         args.window, args.smooth, args.penalty)
+        data = None
+        if args.out:
+            if Path(args.out).suffix.lower() == ".json":
+                data = schemes_json([transferred_scheme(m.transfers, scheme.markers, f"авто: {args.source} → {args.target}")])
+            elif Path(args.out).suffix.lower() == ".csv":
+                data = scheme_csv(transferred_scheme(m.transfers, scheme.markers, f"авто: {args.source} → {args.target}"))
+            else:
+                raise ValueError("файл варианта должен быть .json или .csv")
+    except (ValueError, OSError, KeyError) as e:
+        print(f"Ошибка: {e}")
+        return 1
+    for msg in warn:
+        print(f"Предупреждение: {msg}")
+    print("\n".join(match_report(m)))
+    print("Сопоставление — черновик: найдено наилучшее из возможных соответствий кривых, а не доказанная корреляция; "
+          "перенесённые кровли нужно проверить.\n"
+          "Сдвиг в отчёте положителен, когда в целевой скважине эта часть разреза залегает глубже.")
+    if data is not None:
+        if not m.moved:
+            print("Файл варианта не создан: не перенесена ни одна кровля.")
+        else:
+            Path(args.out).write_bytes(data)
+            print(f"Вариант схемы (источник «авто»): {Path(args.out)} — его можно наложить на схеме (--tops).")
+    return 0
+
+
+def _plural(n: int, one: str, few: str, many: str) -> str:
+    """Форма слова по числу: 1 строка, 2 строки, 5 строк, 11 строк."""
+    n = abs(int(n)) % 100
+    if 11 <= n <= 14:
+        return many
+    return {1: one, 2: few, 3: few, 4: few}.get(n % 10, many)
+
+
+def _size_text(n: int) -> str:
+    """Размер файла: в байтах, пока меньше килобайта, дальше — в килобайтах."""
+    return f"{n} Б" if n < 1024 else f"{n // 1024} КБ"
+
+
+def _print_table(columns: list[str], rows: list[dict]) -> None:
+    """Таблица ровными столбцами: пустое и неопределённое — прочерк, числа — до трёх знаков после запятой,
+    но не меньше одного."""
+    def fmt(v):
+        if v is None or (isinstance(v, float) and not math.isfinite(v)):
+            return "—"
+        if not isinstance(v, float):
+            return str(v)
+        s = f"{v:.3f}".rstrip("0")
+        return s + "0" if s.endswith(".") else s
+
+    cells = [[fmt(r.get(c)) for c in columns] for r in rows]
+    widths = [max([len(c)] + [len(row[i]) for row in cells]) for i, c in enumerate(columns)]
+    print("  ".join(c.ljust(w) for c, w in zip(columns, widths)))
+    for row in cells:
+        print("  ".join(v.ljust(w) for v, w in zip(row, widths)))
+
+
+def _corr_layers(args) -> int:
+    """Пласты между кровлями, сравнение скважин и книга Excel по схеме."""
+    from .correlation import compare_rows, correlation_xlsx, layer_columns, layer_rows, rows_csv
+    from .correlation.layers import COMPARE_COLUMNS
+    try:
+        wells, warn, schemes = _corr_wells(args)
+        if not schemes or not schemes[0].tops:
+            raise ValueError("нужны отметки кровель — задайте --tops (JSON или CSV)")
+        scheme, gr_cut = schemes[0], args.gr_cut
+        layers = layer_rows(wells, scheme, gr_cut)
+        data = None
+        if args.out:
+            suffix = Path(args.out).suffix.lower()
+            if suffix == ".xlsx":
+                data = correlation_xlsx(wells, schemes, gr_cut)
+            elif suffix == ".csv":
+                data = rows_csv(layer_columns(wells, gr_cut), layers)
+            else:
+                raise ValueError("--out должен быть .xlsx (книга по схеме) или .csv (таблица пластов)")
+    except (ValueError, OSError, KeyError, ImportError) as e:
+        print(f"Ошибка: {e}")
+        return 1
+    for msg in warn:
+        print(f"Предупреждение: {msg}")
+    cols = layer_columns(wells, args.gr_cut)
+    print(f"Пласты — интервалы между соседними кровлями ({len(layers)} {_plural(len(layers), 'строка', 'строки', 'строк')}):")
+    _print_table(cols, layers)
+    cmp_rows = compare_rows(wells, schemes[0], layers)
+    print(f"\nСравнение скважин по парам ({len(cmp_rows)} {_plural(len(cmp_rows), 'пара', 'пары', 'пар')}):")
+    _print_table(COMPARE_COLUMNS, cmp_rows)
+    if not cmp_rows:
+        print("  расстояние и наклон не считаются: нет координат устьев или общих пластов")
+    if data is not None:
+        Path(args.out).write_bytes(data)
+        print(f"\nФайл: {Path(args.out)} ({_size_text(len(data))})")
+    return 0
+
+
 def cmd_corr(args):
     """Корреляционные схемы скважин."""
-    return {"panel": _corr_panel, "survey": _corr_survey}[args.corr_command](args)
+    return {"panel": _corr_panel, "survey": _corr_survey, "match": _corr_match, "layers": _corr_layers}[args.corr_command](args)
 
 
 def cmd_info(args):
@@ -256,7 +391,8 @@ def cmd_info(args):
     print("Модули: rigis, completion, forecast, gtm_calc, fa, jd, cpvt, pvt_mbe, pallets, correlation")
     print("\nКоманды:")
     print("  calc  — профиль добычи: рейтинг ГТМ и «Расчёт добычи»")
-    print("  corr  — корреляционные схемы: panel (картинка), survey (проверка инклинометрии)")
+    print("  corr  — корреляционные схемы: panel (картинка), survey (проверка инклинометрии),\n"
+          "         match (сопоставление скважин и перенос кровлей), layers (пласты и сравнение скважин)")
     print("  fa    — факторный анализ отклонений Qн")
     print("  pvt   — PVT-свойства при заданном давлении")
     print("  info  — эта справка")
@@ -320,10 +456,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_pvt.add_argument("--pressure", type=float, default=110, help="давление, атм")
 
     # corr: корреляционные схемы
-    p_corr = sub.add_parser("corr", help="корреляционные схемы скважин: кароттаж LAS и инклинометрия .dev")
+    p_corr = sub.add_parser("corr", help="корреляционные схемы скважин: каротаж LAS и инклинометрия .dev")
     c_sub = p_corr.add_subparsers(dest="corr_command")
     p_cp = c_sub.add_parser("panel", help="схема картинкой: PNG, SVG или PDF")
-    p_cp.add_argument("files", nargs="+", help="файлы .las (кароттаж) и .dev (инклинометрия); пары подбираются по имени скважины")
+    p_cp.add_argument("files", nargs="+", help="файлы .las (каротаж) и .dev (инклинометрия); пары подбираются по имени скважины")
     p_cp.add_argument("--tops", help="отметки кровель: JSON или CSV (второй и следующие варианты рисуются пунктиром)")
     p_cp.add_argument("--scale", choices=("md", "tvd", "ao"), default="tvd", help="шкала глубины (по умолчанию tvd)")
     p_cp.add_argument("--order", help="скважины слева направо через запятую (по умолчанию — как заданы)")
@@ -338,6 +474,28 @@ def _build_parser() -> argparse.ArgumentParser:
     p_cs = c_sub.add_parser("survey", help="проверка инклинометрии: сводка и замечания")
     p_cs.add_argument("files", nargs="+", help="файлы .dev")
     p_cs.add_argument("--all", action="store_true", help="все точки инклинометрии, а не выборка")
+    p_cm = c_sub.add_parser("match", help="сопоставление скважин по кривой: оценка и перенос кровлей (черновик)")
+    p_cm.add_argument("files", nargs="+", help="файлы .las (каротаж) и .dev (инклинометрия); пары подбираются по имени скважины")
+    p_cm.add_argument("--source", required=True, help="скважина-источник: где кровли уже отбиты")
+    p_cm.add_argument("--target", required=True, help="скважина-цель: куда перенести кровли")
+    p_cm.add_argument("--tops", help="отметки кровель источника: JSON или CSV (без него — только оценка сопоставления)")
+    p_cm.add_argument("--role", default="gr",
+                      help="кривая: роль (gr, res, nphi, rhob, dt, sp) или мнемоника, общая для обеих скважин (по умолчанию gr)")
+    p_cm.add_argument("--scale", choices=("tvd", "md"), default="tvd", help="шкала сопоставления (по умолчанию tvd)")
+    p_cm.add_argument("--max-shift", type=float, default=50.0, help="предел постоянного сдвига, м (по умолчанию 50)")
+    p_cm.add_argument("--band", type=float, default=10.0, help="насколько соответствие может отойти от сдвига, м (по умолчанию 10)")
+    p_cm.add_argument("--window", type=float, default=10.0, help="окно оценки кровли ±половина, м (по умолчанию 10)")
+    p_cm.add_argument("--smooth", type=float, default=1.0, help="сглаживание перед сопоставлением, м (по умолчанию 1)")
+    p_cm.add_argument("--penalty", type=float, default=1.0,
+                      help="плата за деформацию: 0 — свободная, чем больше, тем сильнее соответствие держится сдвига (по умолчанию 1)")
+    p_cm.add_argument("--out", default=None,
+                      help="файл варианта с перенесёнными кровлями: .json или .csv (пригоден для --tops); без него — только отчёт")
+    p_cl = c_sub.add_parser("layers", help="пласты между кровлями и сравнение скважин; книга Excel по схеме")
+    p_cl.add_argument("files", nargs="+", help="файлы .las (каротаж) и .dev (инклинометрия); пары подбираются по имени скважины")
+    p_cl.add_argument("--tops", required=True, help="отметки кровель: JSON или CSV (основной вариант)")
+    p_cl.add_argument("--order", help="скважины слева направо через запятую (пары для сравнения — в этом порядке)")
+    p_cl.add_argument("--gr-cut", type=float, default=None, help="отсечка ГК, API: ниже неё — коллектор (доля в пласте)")
+    p_cl.add_argument("--out", default=None, help=".xlsx — книга по схеме, .csv — таблица пластов; без него — только отчёт")
 
     sub.add_parser("info", help="справка")
     return parser
@@ -350,7 +508,9 @@ def main(argv=None):
         parser.print_help()
         return 0
     if args.command == "corr" and not args.corr_command:
-        print("Команды corr:\n  panel   — схема картинкой (PNG, SVG, PDF)\n  survey  — проверка инклинометрии\n\n"
+        print("Команды corr:\n  panel   — схема картинкой (PNG, SVG, PDF)\n  survey  — проверка инклинометрии\n"
+              "  match   — сопоставление скважин по кривой и перенос кровлей\n"
+              "  layers  — пласты между кровлями и сравнение скважин\n\n"
               "Пример:\n  python -m retools corr panel скв1.las скв1.dev скв2.las скв2.dev --out схема.pdf --sheet 1:500")
         return 0
 

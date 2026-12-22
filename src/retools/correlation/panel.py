@@ -27,6 +27,7 @@ SCALE_LABEL = {"md": "MD, м", "tvd": "TVD, м", "ao": "АО, м"}
 SCALE_SHORT = {"md": "MD", "tvd": "TVD", "ao": "АО", "hang": "от кровли", "prop": "проп."}   # для узкой колонки глубины
 VARIANT_COLORS = ("#b33a1f", "#8e44ad", "#e07b00")
 TOP_COLOR = "#1f4e9c"
+LINK_COLOR = "#8a8f98"                       # линии связи между скважинами
 
 
 @dataclass(frozen=True)
@@ -331,6 +332,7 @@ class Panel:
     footers: list[Text] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     tick_labels: list[tuple[float, str]] = field(default_factory=list)     # общая сетка глубины (d, текст)
+    links: list[tuple[str, str, float, float]] = field(default_factory=list)   # линии связи: (скважина A, скважина B, MD A, MD B)
 
     def well(self, name: str) -> WellFrame:
         return next(w for w in self.wells if w.name == name)
@@ -385,12 +387,15 @@ def _top_lines(p_wells: list[WellFrame], scheme: Scheme, color: str, dash: str |
 def build_panel(wells: list[Well], scheme: Scheme | None = None, scale="tvd", order: list[str] | None = None,
                 depth_range: tuple[float, float] | None = None, spacing: str = "equal", gap: float = DEFAULT_GAP,
                 tracks: list[TrackSpec] | None = None, show_traj: bool | None = None,
-                variants: list[tuple[Scheme, str]] | None = None, section_azim: float | None = None) -> Panel:
+                variants: list[tuple[Scheme, str]] | None = None, section_azim: float | None = None,
+                links: list[tuple[str, str, list[tuple[float, float]]]] | None = None) -> Panel:
     """Раскладка схемы.
 
     order — скважины слева направо (по умолчанию как заданы); spacing — "equal" (равные
     интервалы) или "distance" (пропорционально проекции расстояния на линию разреза);
     depth_range — (верх, низ) в метрах шкалы; variants — [(схема, цвет)] для наложения;
+    links — [(скважина A, скважина B, [(MD в A, MD в B)])] — линии связи между скважинами
+    (результат автосопоставления) пунктиром в зазоре;
     show_traj — колонка ствола (по умолчанию — да, если есть наклонные скважины).
     """
     scale = scale if isinstance(scale, DepthScale) else DepthScale(scale)
@@ -405,7 +410,7 @@ def build_panel(wells: list[Well], scheme: Scheme | None = None, scale="tvd", or
     for dm in dmaps:
         warnings += dm.warnings
 
-    # --- интервал глубины: по записанным точкам кароттажа (пустые края LAS не считаются) -----
+    # --- интервал глубины: по записанным точкам каротажа (пустые края LAS не считаются) -----
     spans = []
     for w, dm in zip(wells, dmaps):
         mask = np.zeros(len(w.depth), bool)
@@ -580,8 +585,22 @@ def build_panel(wells: list[Well], scheme: Scheme | None = None, scale="tvd", or
     for n, (var, color) in enumerate(variants or []):
         _top_lines(p_wells, var, color or VARIANT_COLORS[n % len(VARIANT_COLORS)], "dash",
                    any(m not in main_markers for m in (var.markers or [t.marker for t in var.tops])), lines, texts)
+    frame = {w.name: w for w in p_wells}
+    shown = []
+    for wa, wb, pairs in (links or []):
+        fa, fb = frame.get(wa), frame.get(wb)
+        if fa is None or fb is None or fa.dmap is None or fb.dmap is None:
+            warnings.append(f"линии связи «{wa} → {wb}»: скважины не найдены в схеме")
+            continue
+        for md_a, md_b in pairs:
+            da, db = (float(f.dmap.d(np.array([m]))[0]) for f, m in ((fa, md_a), (fb, md_b)))
+            if d0 <= da <= d1 and d0 <= db <= d1:
+                lines.append(Line(np.array([fa.u1, fb.u0]), np.array([da, db]), color=LINK_COLOR, width=0.9, dash="dot",
+                                  meta={"name": "связь", "text": f"связь: {wa} MD {md_a:.1f} ↔ {wb} MD {md_b:.1f}"}))
+                shown.append((wa, wb, md_a, md_b))
     return Panel(wells=p_wells, tracks=p_tracks, lines=lines, areas=areas, texts=texts, boxes=boxes, d0=d0, d1=d1,
-                 scale=scale, width=u, headers=headers, footers=footers, warnings=warnings, tick_labels=tick_labels)
+                 scale=scale, width=u, headers=headers, footers=footers, warnings=warnings, tick_labels=tick_labels,
+                 links=shown)
 
 
 __all__ = ["DEFAULT_GAP", "DEFAULT_TRACKS", "DEPTH_W", "SCALES", "Area", "Box", "DepthMap", "DepthScale", "Line",

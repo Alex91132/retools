@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Скважина корреляционной схемы: кароттаж, траектория и роли кривых.
+"""Скважина корреляционной схемы: каротаж, траектория и роли кривых.
 
 Роль — это то, ЧТО показывает кривая (ГК, сопротивление, нейтронная пористость,
 плотность); мнемоника — КАК она названа в файле («ГК (GAPI)», «ИКФ16В_Ш (ОММ)»).
@@ -175,10 +175,10 @@ class Well:
         tvd = self.tvd(np.array([lo, hi]))
         z = self.z(np.array([lo, hi])) if self.kb is not None else [None, None]
         return {"Скважина": self.name, "KB, м": self.kb, "X, м": self.x, "Y, м": self.y,
-                "Кароттаж MD, м": f"{lo:.1f}–{hi:.1f}", "TVD, м": f"{tvd[0]:.1f}–{tvd[1]:.1f}",
+                "Каротаж MD, м": f"{lo:.1f}–{hi:.1f}", "TVD, м": f"{tvd[0]:.1f}–{tvd[1]:.1f}",
                 "АО, м": "—" if z[0] is None else f"{z[0]:.1f}…{z[1]:.1f}",
-                "Отходление, м": float(np.hypot(self.traj.x[-1] - self.traj.x[0], self.traj.y[-1] - self.traj.y[0]))
-                if self.traj else 0.0,
+                "Отходление, м": round(float(np.hypot(self.traj.x[-1] - self.traj.x[0],
+                                                      self.traj.y[-1] - self.traj.y[0])), 2) if self.traj else 0.0,
                 "Кривые": ", ".join(ROLE_TITLE.get(r, "") + "=" + self.label(m) for r, m in self.roles.items())}
 
 
@@ -187,9 +187,9 @@ def _key(s: str) -> str:
 
 
 def load_wells(paths, roles: dict | None = None) -> tuple[list[Well], list[str]]:
-    """Скважины из списка файлов (.las — кароттаж, .dev — инклинометрия) и предупреждения.
+    """Скважины из списка файлов (.las — каротаж, .dev — инклинометрия) и предупреждения.
 
-    Пары «кароттаж — инклинометрия» подбираются по имени скважины из шапок, затем —
+    Пары «каротаж — инклинометрия» подбираются по имени скважины из шапок, затем —
     по имени файла. roles — {роль: мнемоника} для всех скважин или {скважина: {роль: мнемоника}}.
     """
     las, dev, warn = [], [], []
@@ -201,7 +201,7 @@ def load_wells(paths, roles: dict | None = None) -> tuple[list[Well], list[str]]
             elif ext == ".dev":
                 dev.append(read_dev(p))
             else:
-                warn.append(f"{Path(p).name}: неизвестный тип файла — нужны .las (кароттаж) или .dev (инклинометрия)")
+                warn.append(f"{Path(p).name}: неизвестный тип файла — нужны .las (каротаж) или .dev (инклинометрия)")
         except ValueError as e:
             warn.append(str(e))
     used, wells, seen = set(), [], {}
@@ -229,7 +229,7 @@ def load_wells(paths, roles: dict | None = None) -> tuple[list[Well], list[str]]
                 elif m in (None, ""):
                     well.roles.pop(r, None)
         wells.append(well)
-    warn += [f"инклинометрия «{s.name}» не сопоставлена ни с одним кароттажем" for i, s in enumerate(dev) if i not in used]
+    warn += [f"инклинометрия «{s.name}» не сопоставлена ни с одним каротажем" for i, s in enumerate(dev) if i not in used]
     return wells, warn
 
 

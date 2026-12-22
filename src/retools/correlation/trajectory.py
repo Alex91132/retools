@@ -196,11 +196,13 @@ class Trajectory:
         return out
 
     def rows(self) -> list[dict]:
-        """Точки инклинометрии для таблицы и экспорта; DLS — на интервале от точки до следующей."""
+        """Точки инклинометрии для таблицы и экспорта; DLS — на интервале от точки до следующей.
+        Числа округлены до миллиметра и тысячной градуса — как они записаны в исходнике."""
         dl = self.dls()
-        return [{"MD, м": float(m), "TVD, м": float(t), "АО, м": float(z), "X, м": float(x), "Y, м": float(y),
-                 "Зенит, °": float(i), "Азимут, °": float(a),
-                 "DLS, °/30 м": float(dl[k]) if k < len(dl) else None}
+        return [{"MD, м": round(float(m), 3), "TVD, м": round(float(t), 3), "АО, м": round(float(z), 3),
+                 "X, м": round(float(x), 3), "Y, м": round(float(y), 3), "Зенит, °": round(float(i), 3),
+                 "Азимут, °": round(float(a), 3),
+                 "DLS, °/30 м": round(float(dl[k]), 3) if k < len(dl) else None}
                 for k, (m, t, z, x, y, i, a) in enumerate(zip(self.md, self.tvd, self.z, self.x, self.y,
                                                               self.incl, self.azim))]
 

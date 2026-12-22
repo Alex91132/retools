@@ -157,6 +157,24 @@ def test_matplotlib_variant_is_dashed(variant):
     _close(fig)
 
 
+def test_links_are_dotted_in_both_renderers():
+    """Линии связи (результат сопоставления) точечные и в интерактивной схеме, и в листе; наведение поясняет соответствие."""
+    links = [("Демо-101", "Демо-102", [(2452.0, 2911.4), (2473.0, 2941.5), (2499.5, 2974.1)])]
+    with_links = build_panel(demo_wells(), demo_tops(), links=links)
+    assert len(with_links.links) == 3
+    fig = plotly_figure(with_links)
+    assert len(fig.data) == len(with_links.areas) + len(with_links.lines)
+    dotted = [t for t in fig.data[len(with_links.areas):] if t.line.dash == "dot"]
+    assert len(dotted) == 3 and all(list(t.text) == [t.text[0]] * 2 for t in dotted)
+    assert [t.text[0] for t in dotted] == ["связь: Демо-101 MD 2452.0 ↔ Демо-102 MD 2911.4",
+                                           "связь: Демо-101 MD 2473.0 ↔ Демо-102 MD 2941.5",
+                                           "связь: Демо-101 MD 2499.5 ↔ Демо-102 MD 2974.1"]
+    mpl = mpl_figure(with_links, height_cm=10.0)
+    (ax,) = mpl.axes
+    assert sum(ln.get_linestyle() == ":" for ln in ax.lines) == 3 and not any(ln.get_linestyle() == "--" for ln in ax.lines)
+    _close(mpl)
+
+
 @pytest.mark.parametrize("fmt,magic", [("png", b"\x89PNG\r\n\x1a\n"), ("svg", b"<?xml"), ("pdf", b"%PDF")])
 def test_image_bytes(panel, tmp_path, fmt, magic):
     data = image_bytes(panel, fmt=fmt, height_cm=12.0, dpi=100)
