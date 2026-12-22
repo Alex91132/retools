@@ -13,10 +13,12 @@ import numpy as np
 import openpyxl
 import pytest
 
-from retools.correlation import (Scheme, Top, build_panel, compare_rows, correlation_xlsx, layer_rows, load_wells,
-                                 run_matching)
+from retools.correlation import (PetroParams, Scheme, Top, build_panel, compare_rows, correlation_xlsx, layer_rows,
+                                 load_wells, missing_curves, petro_curves, petro_rows, rigis_rows, rigis_xlsx, run_matching)
 from retools.correlation.io import read_dev, read_las
+from retools.correlation.panel import LITHO_COLORS, LITHO_TRACK, default_tracks
 from retools.correlation.trajectory import Trajectory, min_curvature
+from retools.rigis_io import read_rigis_table
 
 DATA = os.environ.get("RETOOLS_CORR_DIR", "")
 pytestmark = pytest.mark.skipif(not os.path.isdir(DATA), reason="файлы каротажа и инклинометрии недоступны")
@@ -180,3 +182,56 @@ def test_real_wells_layers_and_workbook():
     wb = openpyxl.load_workbook(io.BytesIO(correlation_xlsx(wells, [scheme], 60.0)))
     assert wb.sheetnames == ["Отметки", "Пласты", "Сравнение", "Инклинометрия", "Скважины"] and wb["Отметки"].max_row == 5
     assert wb["Пласты"]["E3"].value == pytest.approx(79.8, abs=0.01) and wb["Пласты"]["F3"].value == b["Мощность TVD, м"]
+
+
+def test_real_wells_petro_and_rigis(tmp_path):
+    """Петрофизика на реальных кривых с параметрами по умолчанию (отметки условные): все четыре кривые на месте,
+    свойства пласта — медианы по коллекторским точкам, а их 6 из 301 и 14 из 400 — пласт «НК», Кпр для расчёта 0;
+    абсолютные отметки — от альтитуды; таблица РИГИС читается обратно, дорожка литологии заполнена по обеим скважинам."""
+    wells, _ = load_wells(_files(".las") + _files(".dev"))
+    src, tgt = wells
+    scheme = Scheme("основная", ["Ю1 кровля", "Ю1 подошва"],
+                    [Top(src.name, "Ю1 кровля", 2740.0), Top(src.name, "Ю1 подошва", 2800.0),
+                     Top(tgt.name, "Ю1 кровля", 4313.8), Top(tgt.name, "Ю1 подошва", 4393.6)])
+    p = PetroParams()
+    assert missing_curves(src, p) == [] and missing_curves(tgt, p) == []
+    a, b = petro_rows(wells, scheme, p)
+    assert (a["Кгл"], a["Кп общ"], a["Кп эфф"], a["Кв"], a["Кпр, мД"], a["Коллектор, %"], a["Коллектор"]) == (
+        0.2281, 0.2091, 0.2091, 0.4617, 87.5439, 2.0, "НК")
+    assert (b["Кгл"], b["Кп общ"], b["Кп эфф"], b["Кв"], b["Кпр, мД"], b["Коллектор, %"], b["Коллектор"]) == (
+        0.213, 0.2212, 0.2212, 0.4551, 112.7928, 3.5, "НК")
+    for r, w, top, bottom, n, total, gaps in ((a, src, 2740.0, 2800.0, 6, 301, 0), (b, tgt, 4313.8, 4393.6, 14, 400, 6)):
+        c = petro_curves(w, p)
+        inside = (w.depth >= top) & (w.depth <= bottom)
+        assert int(inside.sum()) == total and int((inside & c["collector"]).sum()) == n
+        assert int(np.isnan(c["vsh"][inside]).sum()) == gaps                        # пропуски записи переносятся в Кгл
+        res = inside & c["collector"]
+        assert round(float(np.median(c["vsh"][res])), 4) == r["Кгл"] and round(float(np.median(c["phie"][res])), 4) == r["Кп эфф"]
+        assert round(float(np.median(c["sw"][res])), 4) == r["Кв"] and r["Коллектор, %"] == round(100.0 * n / total, 1)
+    rigis = rigis_rows(wells, scheme, p)
+    assert [(r["№ скважины"], r["Свита / пласт"], r["Кровля, иг"], r["Подошва, иг"], r["Мощность"], r["УЭС"]) for r in rigis] == [
+        (src.name, "Ю1", 2740.0, 2800.0, 60.0, 6.25), (tgt.name, "Ю1", 4313.8, 4393.6, 79.8, 6.33)]
+    assert [(r["Кровля, ао"], r["Подошва, ао"]) for r in rigis] == [(-2353.87, -2412.82), (-2376.62, -2435.57)]
+    assert [(r["Кв для расчёта"], r["Кн"], r["Кпр для расчёта"], r["Характер насыщения"], r["Коллектор *"]) for r in rigis] == [
+        (0.4617, 0.5383, 0.0, "неколлектор", "НК"), (0.4551, 0.5449, 0.0, "неколлектор", "НК")]
+    path = tmp_path / "ригис.xlsx"
+    path.write_bytes(rigis_xlsx(rigis))
+    slices, names = read_rigis_table(str(path))
+    assert [(s.well, s.formation, s.top, s.bottom, s.top_tvd, s.bottom_tvd) for s in slices] == [
+        (src.name, "Ю1", 2740.0, 2800.0, -2353.87, -2412.82), (tgt.name, "Ю1", 4313.8, 4393.6, -2376.62, -2435.57)]
+    assert [(s.vsh, s.phit, s.phi, s.sw, s.perm, s.collector) for s in slices] == [
+        (0.2281, 0.2091, 0.2091, 0.4617, 0.0, "НК"), (0.213, 0.2212, 0.2212, 0.4551, 0.0, "НК")]
+    panel = build_panel(wells, scheme, tracks=default_tracks({r for w in wells for r in w.roles}) + [LITHO_TRACK],
+                        petro={w.name: petro_curves(w, p) for w in wells})
+    litho = [t for t in panel.tracks if t.role == "litho"]
+    assert [t.well for t in litho] == [src.name, tgt.name] and not panel.warnings
+    for t, counts in zip(litho, ((1, 12, 12, 12), (2, 16, 16, 14))):       # число заливок: глины, вода, нефть, скелет без УЭС
+        areas = [ar for ar in panel.areas if t.u0 - 1e-9 <= ar.u.min() and ar.u.max() <= t.u1 + 1e-9]
+        by = {}
+        for ar in areas:
+            by[ar.color] = by.get(ar.color, 0) + 1
+        assert by == dict(zip(LITHO_COLORS.values(), counts))
+        assert all(ar.d.min() >= panel.d0 and ar.d.max() <= panel.d1 for ar in areas)
+    edges = {name: [ln for ln in panel.lines if (ln.meta or {}).get("curve") == name] for name in ("Кгл", "Кв")}
+    assert len(edges["Кгл"]) == 3 and len(edges["Кв"]) == 28       # линия на непрерывный участок: в ГК наклонной скважины пропуск
+    assert all(0.0 <= np.nanmin(ln.meta["values"]) and np.nanmax(ln.meta["values"]) <= 100.0 for group in edges.values() for ln in group)

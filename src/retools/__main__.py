@@ -10,13 +10,15 @@
     python -m retools corr survey скв1.dev скв2.dev
     python -m retools corr match скв1.las скв1.dev скв2.las скв2.dev --source 1 --target 2 --tops кровли.json --out авто.json
     python -m retools corr layers скв1.las скв1.dev скв2.las скв2.dev --tops кровли.json --out таблица.xlsx
+    python -m retools corr petro скв1.las скв2.las --tops кровли.json --out ригис.xlsx
 
 calc — порт листов «Рейтинг ГТМ» и «Расчёт добычи» (retools.gtm_calc): строка
 рейтинга по одной скважине и её помесячный расчёт — истощаемая и заводняемая
 части пласта, ППД, остановка по минимальному Qн и предельной обводнённости.
 corr — корреляционные схемы (retools.correlation): чтение LAS и инклинометрии,
 перевод MD → TVD, картинка схемы, проверка инклинометрии, сопоставление скважин
-по кривой с переносом кровель (черновик), таблица пластов; графические библиотеки — extra [plot].
+по кривой с переносом кровель (черновик), таблица пластов, петрофизика по кривым
+и таблица РИГИС; графические библиотеки — extra [plot].
 """
 import argparse
 import datetime as dt
@@ -378,9 +380,56 @@ def _corr_layers(args) -> int:
     return 0
 
 
+def _corr_petro(args) -> int:
+    """Петрофизика по кривым: свойства пластов (Кгл, Кп, Кв, Кпр) и таблица РИГИС."""
+    from .correlation import (PETRO_COLUMNS, RIGIS_COLUMNS, PetroParams, missing_curves, petro_rows, rigis_rows, rigis_xlsx,
+                              rows_csv)
+    try:
+        wells, warn, schemes = _corr_wells(args)
+        if not schemes or not schemes[0].tops:
+            raise ValueError("нужны отметки кровель — задайте --tops (JSON или CSV)")
+        p = PetroParams(args.gr_min, args.gr_max, args.vsh, args.phi_from, args.rhoma, args.rhofl, args.phi_shale, args.rw,
+                        args.a, args.m, args.n, args.perm_a, args.perm_n, args.vsh_max, args.phi_min, args.sw_max)
+        p.validate()
+        rows = petro_rows(wells, schemes[0], p)
+        data = None
+        if args.out:
+            suffix = Path(args.out).suffix.lower()
+            if suffix == ".xlsx":
+                data = rigis_xlsx(rigis_rows(wells, schemes[0], p))
+            elif suffix == ".csv":
+                data = rows_csv(RIGIS_COLUMNS, rigis_rows(wells, schemes[0], p))
+            else:
+                raise ValueError("--out должен быть .xlsx (таблица РИГИС) или .csv")
+    except (ValueError, OSError, KeyError, ImportError) as e:
+        print(f"Ошибка: {e}")
+        return 1
+    for msg in warn:
+        print(f"Предупреждение: {msg}")
+    print("Петрофизика по кривым — экспресс-оценка, параметры одни на все скважины:")
+    for line in p.describe():
+        print(f"  {line}")
+    for w in wells:
+        gaps = missing_curves(w, p)
+        if not gaps:
+            print(f"  {w.name}: есть все нужные кривые — ГК, {'нейтронная' if p.phi_from == 'nphi' else 'плотность'}, УЭС")
+        for msg in gaps:
+            print(f"  {w.name}: {msg}")
+    print(f"\nСвойства пластов ({len(rows)} {_plural(len(rows), 'строка', 'строки', 'строк')}):")
+    _print_table(PETRO_COLUMNS, rows)
+    print("\nСвойства — медианы по точкам каротажа внутри пласта (по коллекторской части, если она есть); "
+          "«Коллектор» — доля коллекторских точек, пласт считается коллектором, когда их не меньше половины.")
+    print("Это черновик: параметры нужно задать по своему объекту (керн, опробование), результат проверяет геолог.")
+    if data is not None:
+        Path(args.out).write_bytes(data)
+        print(f"\nФайл: {Path(args.out)} ({_size_text(len(data))}) — таблица РИГИС: открывается на странице «Подбор компоновки»")
+    return 0
+
+
 def cmd_corr(args):
     """Корреляционные схемы скважин."""
-    return {"panel": _corr_panel, "survey": _corr_survey, "match": _corr_match, "layers": _corr_layers}[args.corr_command](args)
+    return {"panel": _corr_panel, "survey": _corr_survey, "match": _corr_match, "layers": _corr_layers,
+            "petro": _corr_petro}[args.corr_command](args)
 
 
 def cmd_info(args):
@@ -392,7 +441,8 @@ def cmd_info(args):
     print("\nКоманды:")
     print("  calc  — профиль добычи: рейтинг ГТМ и «Расчёт добычи»")
     print("  corr  — корреляционные схемы: panel (картинка), survey (проверка инклинометрии),\n"
-          "         match (сопоставление скважин и перенос кровлей), layers (пласты и сравнение скважин)")
+          "         match (сопоставление скважин и перенос кровлей), layers (пласты и сравнение скважин),\n"
+          "         petro (петрофизика по кривым и таблица РИГИС)")
     print("  fa    — факторный анализ отклонений Qн")
     print("  pvt   — PVT-свойства при заданном давлении")
     print("  info  — эта справка")
@@ -496,6 +546,31 @@ def _build_parser() -> argparse.ArgumentParser:
     p_cl.add_argument("--order", help="скважины слева направо через запятую (пары для сравнения — в этом порядке)")
     p_cl.add_argument("--gr-cut", type=float, default=None, help="отсечка ГК, API: ниже неё — коллектор (доля в пласте)")
     p_cl.add_argument("--out", default=None, help=".xlsx — книга по схеме, .csv — таблица пластов; без него — только отчёт")
+    from .correlation.petro import VSH_MODELS
+    p_ct = c_sub.add_parser("petro", help="петрофизика по кривым: Кгл, Кп, Кв, Кпр по пластам; таблица РИГИС")
+    p_ct.add_argument("files", nargs="+", help="файлы .las (каротаж) и .dev (инклинометрия); пары подбираются по имени скважины")
+    p_ct.add_argument("--tops", required=True, help="отметки кровель: JSON или CSV (основной вариант)")
+    p_ct.add_argument("--order", help="скважины слева направо через запятую")
+    p_ct.add_argument("--gr-min", type=float, default=40.0, help="ГК чистого коллектора, API (по умолчанию 40)")
+    p_ct.add_argument("--gr-max", type=float, default=120.0, help="ГК глин, API (по умолчанию 120)")
+    p_ct.add_argument("--vsh", choices=tuple(VSH_MODELS), default="larionov",
+                      help="модель глинистости: linear — линейная, larionov — Ларионов, древние породы (по умолчанию), "
+                           "larionov_young — Ларионов, молодые отложения, stieber — Стибера")
+    p_ct.add_argument("--phi-from", choices=("rhob", "nphi"), default="rhob", help="пористость: по плотности (по умолчанию) или по нейтронной")
+    p_ct.add_argument("--rhoma", type=float, default=2.65, help="плотность скелета, г/см³ (по умолчанию 2,65)")
+    p_ct.add_argument("--rhofl", type=float, default=1.0, help="плотность флюида, г/см³ (по умолчанию 1,0)")
+    p_ct.add_argument("--phi-shale", type=float, default=0.0, help="пористость глин для Кп эфф (по умолчанию 0 — без поправки)")
+    p_ct.add_argument("--rw", type=float, default=0.1, help="сопротивление пластовой воды, Ом·м (по умолчанию 0,1)")
+    p_ct.add_argument("--a", type=float, default=1.0, help="Арчи: коэффициент a (по умолчанию 1)")
+    p_ct.add_argument("--m", type=float, default=2.0, help="Арчи: показатель цементации m (по умолчанию 2)")
+    p_ct.add_argument("--n", type=float, default=2.0, help="Арчи: показатель насыщения n (по умолчанию 2)")
+    p_ct.add_argument("--perm-a", type=float, default=100000.0, help="Кпр = perm-a·Кп эфф^perm-n, мД (по умолчанию 100000)")
+    p_ct.add_argument("--perm-n", type=float, default=4.5, help="показатель степени в Кпр (по умолчанию 4,5)")
+    p_ct.add_argument("--vsh-max", type=float, default=0.4, help="отсечка коллектора по Кгл, д.ед. (по умолчанию 0,4)")
+    p_ct.add_argument("--phi-min", type=float, default=0.1, help="отсечка коллектора по Кп эфф, д.ед. (по умолчанию 0,1)")
+    p_ct.add_argument("--sw-max", type=float, default=0.6, help="отсечка коллектора по Кв, д.ед. (по умолчанию 0,6)")
+    p_ct.add_argument("--out", default=None,
+                      help=".xlsx — таблица РИГИС (лист открывается на странице «Подбор компоновки»), .csv — та же таблица; без него — только отчёт")
 
     sub.add_parser("info", help="справка")
     return parser
@@ -510,7 +585,8 @@ def main(argv=None):
     if args.command == "corr" and not args.corr_command:
         print("Команды corr:\n  panel   — схема картинкой (PNG, SVG, PDF)\n  survey  — проверка инклинометрии\n"
               "  match   — сопоставление скважин по кривой и перенос кровлей\n"
-              "  layers  — пласты между кровлями и сравнение скважин\n\n"
+              "  layers  — пласты между кровлями и сравнение скважин\n"
+              "  petro   — петрофизика по кривым и таблица РИГИС\n\n"
               "Пример:\n  python -m retools corr panel скв1.las скв1.dev скв2.las скв2.dev --out схема.pdf --sheet 1:500")
         return 0
 

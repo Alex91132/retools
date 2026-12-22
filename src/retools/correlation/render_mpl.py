@@ -14,7 +14,7 @@ from .panel import Panel
 
 TRACK_CM = 4.0                                 # ширина одной дорожки, см
 MARGIN_CM = 1.2                                # поля листа
-HEADER_PT, FOOTER_PT = 34, 20                  # место под шапку и шкалы, пункты
+HEADER_PT, FOOTER_PT, NOTES_PT = 34, 20, 11        # место под шапку, шкалы и строку легенды, пункты
 HALO = {"boxstyle": "square,pad=0.2", "facecolor": "white", "edgecolor": "none"}   # подложка подписи
 RC = {"font.family": "DejaVu Sans", "font.size": 8, "pdf.fonttype": 42, "svg.fonttype": "none"}   # текст в SVG остаётся текстом
 
@@ -47,11 +47,12 @@ def figure(panel: Panel, scale: str | None = None, height_cm: float = 24.0, trac
     plt, Rectangle = _mpl()
     depth_cm = (panel.d1 - panel.d0) * scale_to_mm(scale) / 10.0 if scale else height_cm
     width_cm = panel.width * track_cm
+    notes_pt = NOTES_PT * len(panel.notes)        # легенда под шкалами — лист выше, масштаб не меняется
     fig_w = (width_cm + 2 * MARGIN_CM) / 2.54
-    fig_h = (depth_cm + 2 * MARGIN_CM) / 2.54 + (HEADER_PT + FOOTER_PT) / 72.0
+    fig_h = (depth_cm + 2 * MARGIN_CM) / 2.54 + (HEADER_PT + FOOTER_PT + notes_pt) / 72.0
     with plt.rc_context(RC):
         fig = plt.figure(figsize=(fig_w, fig_h))
-        ax = fig.add_axes([MARGIN_CM / 2.54 / fig_w, (MARGIN_CM / 2.54 + FOOTER_PT / 72.0) / fig_h,
+        ax = fig.add_axes([MARGIN_CM / 2.54 / fig_w, (MARGIN_CM / 2.54 + (FOOTER_PT + notes_pt) / 72.0) / fig_h,
                            width_cm / 2.54 / fig_w, depth_cm / 2.54 / fig_h])
         ax.set_xlim(-0.02, panel.width + 0.02)
         ax.set_ylim(panel.d1, panel.d0)
@@ -78,6 +79,9 @@ def figure(panel: Panel, scale: str | None = None, height_cm: float = 24.0, trac
             ax.annotate(t.text, xy=(t.u, 0.0), xycoords=ax.get_xaxis_transform(), xytext=(0, -3),
                         textcoords="offset points", ha=t.anchor, va="top", fontsize=t.size * 0.85, color=t.color)
         left, top = MARGIN_CM / 2.54 / fig_w, 1.0 - 0.10 / fig_h     # угол листа над схемой, в долях фигуры
+        for i, line in enumerate(panel.notes):     # легенда — строками под шкалами, от левого края листа
+            fig.text(left, (MARGIN_CM / 2.54 + NOTES_PT * (len(panel.notes) - 1 - i) / 72.0) / fig_h, line,
+                     fontsize=7.5, color="#555555", ha="left", va="bottom")
         fig.text(left, top, title or panel.scale.title, fontsize=9, ha="left", va="top")
         if title:
             fig.text(left, top - 0.42 / 72.0 / fig_h, panel.scale.title, fontsize=8, ha="left", va="top",

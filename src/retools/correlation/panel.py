@@ -28,6 +28,8 @@ SCALE_SHORT = {"md": "MD", "tvd": "TVD", "ao": "АО", "hang": "от кровл�
 VARIANT_COLORS = ("#b33a1f", "#8e44ad", "#e07b00")
 TOP_COLOR = "#1f4e9c"
 LINK_COLOR = "#8a8f98"                       # линии связи между скважинами
+LITHO_ROLE = "litho"
+LITHO_COLORS = {"shale": "#9aa0a6", "water": "#5b9bd5", "hydro": "#70ad47", "matrix": "#eadfc8"}
 
 
 @dataclass(frozen=True)
@@ -143,15 +145,61 @@ class DepthMap:
             d = np.interp(d, [t - big, t, b, b + big], [-big, 0.0, self.scale.span, self.scale.span + big])
         return d
 
-    def md_at(self, d: float) -> list[float]:
-        """MD, соответствующие экранной глубине (в наклонном стволе уровень может проходить несколько раз)."""
-        if self.scale.kind == "md":
-            return [float(d)]
+    def _inverse(self) -> tuple[np.ndarray, np.ndarray]:
+        """Сетка (MD, экранная глубина) для обратного поиска — строится один раз."""
         if self._grid is None:
             lo, hi = (float(self.well.traj.md[0]), float(self.well.traj.md[-1])) if self.well.traj else self.well.md_range
             md = np.linspace(lo, hi, max(int((hi - lo) / 0.05) + 2, 4))
             self._grid = (md, self.d(md))
-        return [float(v) for v in _crossings(self._grid[0], self._grid[1], d)]
+        return self._grid
+
+    def md_at(self, d: float) -> list[float]:
+        """MD, соответствующие экранной глубине (в наклонном стволе уровень может проходить несколько раз)."""
+        if self.scale.kind == "md":
+            return [float(d)]
+        md, dd = self._inverse()
+        return [float(v) for v in _crossings(md, dd, d)]
+
+    def md_in_logged(self, d) -> np.ndarray:
+        """MD на экранных глубинах d — сразу для массива уровней: первое пересечение уровня в записанном
+        интервале каротажа, а если интервал уровень не пересекает — ближайшее к его границе; NaN — уровень
+        вне ствола. Нужно слою отбивки, где MD считается на каждом ряду сетки."""
+        d = np.asarray(d, dtype=float)
+        if self.scale.kind == "md":
+            return d.astype(float)
+        md, dd = self._inverse()
+        if not np.all(np.diff(dd) >= 0):                 # ствол с подъёмом: уровень может проходить несколько раз
+            out = [_first_in_logged(_crossings(md, dd, float(v)), self.well.logged) for v in d.ravel()]
+            return np.array(out).reshape(d.shape)
+        hit = _interp_first(dd, md, d)                   # ствол только уходит вниз: уровень пересекается один раз
+        hit[(d < dd[0]) | (d > dd[-1])] = np.nan
+        return hit
+
+
+def _first_in_logged(mds, logged: tuple[float, float]) -> float:
+    """Из пересечений уровня — первое в записанном интервале, а вне его — ближайшее к границе; пусто — NaN."""
+    a, b = logged
+    mds = [float(m) for m in mds]                  # на входе бывает массив: пустой массив нельзя проверить через not
+    inside = [m for m in mds if a <= m <= b]
+    if inside:
+        return inside[0]
+    if not mds:
+        return float("nan")
+    return min(mds, key=lambda m: min(abs(m - a), abs(m - b)))
+
+
+def _interp_first(xp: np.ndarray, fp: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """Линейная интерполяция fp по неубывающему xp; для x, равного нескольким xp подряд (горизонтальный
+    участок ствола), — первое из них."""
+    i = np.searchsorted(xp, x, side="left")
+    out = np.full(len(x), np.nan)
+    exact = (i < len(xp)) & (xp[np.minimum(i, len(xp) - 1)] == x)
+    out[exact] = fp[i[exact]]
+    lo = i - 1
+    between = ~exact & (i > 0) & (i < len(xp))
+    li = lo[between]
+    out[between] = fp[li] + (x[between] - xp[li]) * (fp[li + 1] - fp[li]) / (xp[li + 1] - xp[li])
+    return out
 
 
 @dataclass(frozen=True)
@@ -178,6 +226,11 @@ DEFAULT_TRACKS = {
     "sp": TrackSpec("sp", "ПС, мВ", limits=(20, -120), color="#e07b00"),
     "cali": TrackSpec("cali", "ДС, мм", limits=(100, 400), color="#7f8c8d"),
 }
+
+
+LITHO_TRACK = TrackSpec(LITHO_ROLE, "", width=1.0)       # без заголовка: дорожка узкая, название длинных соседних наезжает
+LITHO_LEGEND = ("Дорожка литологии и насыщения: глины — серым справа, левее вода (синим) и углеводороды (зелёным) "
+                "по Кв; без УЭС неглинистая часть — светлым")
 
 
 def default_tracks(roles, gr_cut: float | None = None) -> list[TrackSpec]:
@@ -333,6 +386,7 @@ class Panel:
     warnings: list[str] = field(default_factory=list)
     tick_labels: list[tuple[float, str]] = field(default_factory=list)     # общая сетка глубины (d, текст)
     links: list[tuple[str, str, float, float]] = field(default_factory=list)   # линии связи: (скважина A, скважина B, MD A, MD B)
+    notes: list[str] = field(default_factory=list)          # строки под схемой (легенда заливок)
 
     def well(self, name: str) -> WellFrame:
         return next(w for w in self.wells if w.name == name)
@@ -370,25 +424,56 @@ def _top_lines(p_wells: list[WellFrame], scheme: Scheme, color: str, dash: str |
         for wf in p_wells:
             for p in scheme.picks(wf.name, marker):
                 y = float(wf.dmap.d(np.array([p.md]))[0])
-                pts.append((wf.u0, wf.u1, y, p.md))
+                pts.append((wf.u0, wf.u1, y, p.md, wf.name))
                 if first is None:
                     first = (wf, y)
         if not pts:
             continue
         lines.append(Line(np.array([u for q in pts for u in q[:2]]), np.array([q[2] for q in pts for _ in range(2)]),
                           color=color, width=1.4, dash=dash,
-                          meta={"name": marker, "top": True, "md": np.array([q[3] for q in pts for _ in range(2)])}))
+                          meta={"name": marker, "top": True, "md": np.array([q[3] for q in pts for _ in range(2)]),
+                                "well": [q[4] for q in pts for _ in range(2)]}))    # скважина каждой точки — держателям переноса
         if label:                               # подпись — за колонкой глубины, над линией: числа в колонке не задевает
             wf = first[0]                     # за колонкой глубины и ствола, над линией: числа и ствол не задевает
             texts.append(Text((wf.u_traj or wf.u_depth)[1] + 0.05, first[1], marker, size=9.5, color=color, bold=True,
                               anchor="left", lift=True, halo=True))
 
 
+def _litho_fill(curves: dict, w: Well, dd, d0: float, d1: float, u0: float, u1: float, tvd, areas, lines) -> None:
+    """Дорожка литологии и насыщения: от правого края — глины (Кгл), левее вода и углеводороды — доли
+    неглинистой части по Кв; где УЭС нет, вся неглинистая часть — светлым «скелетом»."""
+    vsh, sw = np.asarray(curves["vsh"], dtype=float), np.asarray(curves["sw"], dtype=float)
+    matrix = 1.0 - vsh
+    inside = (dd >= d0) & (dd <= d1) & np.isfinite(vsh)
+    known = inside & np.isfinite(sw)
+
+    def band(mask, left, right, color):
+        for sl in _runs(mask):
+            i, j = sl.start, sl.stop
+            ul, ur = u0 + left[i:j] * (u1 - u0), u0 + right[i:j] * (u1 - u0)
+            areas.append(Area(np.concatenate([ul, ur[::-1]]), np.concatenate([dd[i:j], dd[i:j][::-1]]), color=color, alpha=0.85))
+
+    def edge(mask, x, name, values):
+        for sl in _runs(mask):
+            i, j = sl.start, sl.stop
+            lines.append(Line(u0 + x[i:j] * (u1 - u0), dd[i:j], color="#555555", width=0.7,
+                              meta={"name": name, "unit": "%", "curve": name, "md": w.depth[i:j], "tvd": tvd[i:j],
+                                    "values": values[i:j]}))
+
+    band(inside, 1.0 - vsh, np.ones(len(vsh)), LITHO_COLORS["shale"])
+    band(known, matrix * sw, matrix, LITHO_COLORS["water"])
+    band(known, np.zeros(len(vsh)), matrix * (1.0 - sw), LITHO_COLORS["hydro"])
+    band(inside & ~np.isfinite(sw), np.zeros(len(vsh)), matrix, LITHO_COLORS["matrix"])
+    edge(inside, 1.0 - vsh, "Кгл", 100.0 * vsh)
+    edge(known, matrix * (1.0 - sw), "Кв", 100.0 * sw)
+
+
 def build_panel(wells: list[Well], scheme: Scheme | None = None, scale="tvd", order: list[str] | None = None,
                 depth_range: tuple[float, float] | None = None, spacing: str = "equal", gap: float = DEFAULT_GAP,
                 tracks: list[TrackSpec] | None = None, show_traj: bool | None = None,
                 variants: list[tuple[Scheme, str]] | None = None, section_azim: float | None = None,
-                links: list[tuple[str, str, list[tuple[float, float]]]] | None = None) -> Panel:
+                links: list[tuple[str, str, list[tuple[float, float]]]] | None = None,
+                petro: dict[str, dict] | None = None) -> Panel:
     """Раскладка схемы.
 
     order — скважины слева направо (по умолчанию как заданы); spacing — "equal" (равные
@@ -396,7 +481,8 @@ def build_panel(wells: list[Well], scheme: Scheme | None = None, scale="tvd", or
     depth_range — (верх, низ) в метрах шкалы; variants — [(схема, цвет)] для наложения;
     links — [(скважина A, скважина B, [(MD в A, MD в B)])] — линии связи между скважинами
     (результат автосопоставления) пунктиром в зазоре;
-    show_traj — колонка ствола (по умолчанию — да, если есть наклонные скважины).
+    show_traj — колонка ствола (по умолчанию — да, если есть наклонные скважины);
+    petro — {скважина: кривые из petro.petro_curves} — дорожка литологии и насыщения (LITHO_TRACK).
     """
     scale = scale if isinstance(scale, DepthScale) else DepthScale(scale)
     if not wells:
@@ -428,7 +514,8 @@ def build_panel(wells: list[Well], scheme: Scheme | None = None, scale="tvd", or
 
     # --- дорожки и общие для всех скважин пределы ------------------------------------------
     roles = {r for w in wells for r in w.roles}
-    tracks = [t for t in (list(tracks) if tracks is not None else default_tracks(roles)) if t.role in roles]
+    tracks = [t for t in (list(tracks) if tracks is not None else default_tracks(roles))
+              if t.role in roles or (t.role == LITHO_ROLE and petro)]
     fitted = []
     for t in tracks:
         vals = [w.curves[w.roles[t.role]] for w in wells if t.role in w.roles and w.roles[t.role] in w.curves]
@@ -531,10 +618,12 @@ def build_panel(wells: list[Well], scheme: Scheme | None = None, scale="tvd", or
             if t.width > 0 or last is None:
                 width = max(t.width, 1.0)
                 frame = TrackFrame(w.name, t.role, t.title, u, u + width, spec=t, legend=(t.role,),
-                                   ticks=[(u + float(_frac(t, np.array([v]))[0]) * width, txt) for v, txt in track_ticks(t)])
+                                   ticks=[] if t.role == LITHO_ROLE else
+                                   [(u + float(_frac(t, np.array([v]))[0]) * width, txt) for v, txt in track_ticks(t)])
                 boxes.append(Box(u, u + width, d0, d1))
                 p_tracks.append(frame)
-                headers.append(Text(u + width / 2, d0, t.title, size=9))
+                if t.title:
+                    headers.append(Text(u + width / 2, d0, t.title, size=9))
                 for fu, txt in frame.ticks:     # крайние подписи прижаты внутрь дорожки — не наезжают на соседние
                     side = _tick_anchor(fu, u, u + width)
                     footers.append(Text(fu + (FOOT_PAD if side == "left" else -FOOT_PAD if side == "right" else 0.0),
@@ -543,12 +632,16 @@ def build_panel(wells: list[Well], scheme: Scheme | None = None, scale="tvd", or
                 last = frame
             else:
                 last.legend = last.legend + (t.role,)
+            u0, u1 = last.u0, last.u1
+            if t.role == LITHO_ROLE:                # литология и насыщение — заливки по Кгл и Кв, без шкалы
+                if (petro or {}).get(w.name):
+                    _litho_fill(petro[w.name], w, dd, d0, d1, u0, u1, tvd_w, areas, lines)
+                continue
             m = w.roles.get(t.role)
             if m not in w.curves:
                 continue
             v = w.curves[m]
             frac = _frac(t, v)
-            u0, u1 = last.u0, last.u1
             inside = np.isfinite(v) & (dd >= d0) & (dd <= d1)
             for sl in _runs(inside):
                 i, j = sl.start, sl.stop
@@ -600,9 +693,10 @@ def build_panel(wells: list[Well], scheme: Scheme | None = None, scale="tvd", or
                 shown.append((wa, wb, md_a, md_b))
     return Panel(wells=p_wells, tracks=p_tracks, lines=lines, areas=areas, texts=texts, boxes=boxes, d0=d0, d1=d1,
                  scale=scale, width=u, headers=headers, footers=footers, warnings=warnings, tick_labels=tick_labels,
-                 links=shown)
+                 links=shown, notes=[LITHO_LEGEND] if any(t.role == LITHO_ROLE for t in p_tracks) else [])
 
 
-__all__ = ["DEFAULT_GAP", "DEFAULT_TRACKS", "DEPTH_W", "SCALES", "Area", "Box", "DepthMap", "DepthScale", "Line",
-           "Panel", "Text", "TrackFrame", "TrackSpec", "TRAJ_W", "build_panel", "default_tracks", "fit_limits",
-           "nice_step", "track_ticks"]
+__all__ = ["DEFAULT_GAP", "DEFAULT_TRACKS", "DEPTH_W", "LITHO_COLORS", "LITHO_LEGEND", "LITHO_ROLE", "LITHO_TRACK", "SCALES",
+           "Area",
+           "Box", "DepthMap", "DepthScale", "Line", "Panel", "Text", "TrackFrame", "TrackSpec", "TRAJ_W",
+           "build_panel", "default_tracks", "fit_limits", "nice_step", "track_ticks"]

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Команды corr: survey (проверка инклинометрии), panel (схема картинкой из файлов),
-match (сопоставление скважин и перенос кровель), layers (пласты и сравнение скважин).
+match (сопоставление скважин и перенос кровель), layers (пласты и сравнение скважин),
+petro (петрофизика по кривым и таблица РИГИС).
 
 Файлы синтетические — приспособления из conftest.py; реальные данные в репозиторий не входят.
 """
@@ -12,6 +13,7 @@ import pytest
 
 import retools.__main__ as cli
 from retools.correlation import Scheme, Top, read_schemes, schemes_json
+from retools.rigis_io import read_rigis_table
 
 
 def _run(capsys, *argv):
@@ -23,10 +25,11 @@ def test_corr_without_subcommand_prints_own_help(capsys):
     code, out = _run(capsys)
     assert code == 0 and "panel" in out and "survey" in out and "1:500" in out
     assert "match   — сопоставление скважин" in out and "layers  — пласты" in out
+    assert "petro   — петрофизика по кривым" in out
 
 
 @pytest.mark.parametrize("argv", [["corr", "--help"], ["corr", "panel", "--help"], ["corr", "survey", "--help"],
-                                  ["corr", "match", "--help"], ["corr", "layers", "--help"]])
+                                  ["corr", "match", "--help"], ["corr", "layers", "--help"], ["corr", "petro", "--help"]])
 def test_corr_help_prints(capsys, argv):
     """--help у каждой подкоманды завершает процесс с кодом 0."""
     try:
@@ -40,6 +43,7 @@ def test_info_and_main_help_mention_corr(capsys):
     assert cli.main(["info"]) == 0
     out = capsys.readouterr().out
     assert "corr  — корреляционные схемы" in out and "correlation" in out and "match (" in out and "layers (" in out
+    assert "petro (петрофизика" in out
 
 
 def test_survey_prints_summary_notes_and_table(make_dev, capsys):
@@ -219,3 +223,66 @@ def test_layers_explains_bad_input(make_las, tmp_path, capsys):
     assert code == 1 and "--out должен быть .xlsx (книга по схеме) или .csv (таблица пластов)" in out
     code, out = _run(capsys, "layers", a, b, "--tops", str(tops), "--order", "Скв-1")
     assert code == 1 and "--order должен перечислять все скважины: Скв-1, Скв-2" in out
+
+
+def _petro_well(make_las, tmp_path):
+    """Вертикальная скважина: прослой коллектора 1060–1080 м (ГК 45 API, УЭС 40 Ом·м, плотность 2,32) в глинах
+    (115 API, 5 Ом·м, 2,52); отметки — кровля пласта, кровля и подошва прослоя."""
+    md = np.arange(1000.0, 1200.0, 0.2)
+    sand = (md > 1060.1) & (md < 1079.9)
+    las = make_las(well="Скв-1", strt=1000.0, step=0.2, curves=(("ГК", "GAPI", np.where(sand, 45.0, 115.0)),
+                                                              ("ИК", "ОММ", np.where(sand, 40.0, 5.0)),
+                                                              ("ПЛ", "ГСМ3", np.where(sand, 2.32, 2.52))))
+    tops = tmp_path / "кровли.json"
+    tops.write_bytes(schemes_json([Scheme("основная", ["Ю1 кровля", "Прослой кровля", "Ю1 подошва"],
+                                          [Top("Скв-1", "Ю1 кровля", 1000.0), Top("Скв-1", "Прослой кровля", 1060.0),
+                                           Top("Скв-1", "Ю1 подошва", 1080.0)])]))
+    return las, tops
+
+
+def test_petro_prints_table_and_writes_rigis(make_las, tmp_path, capsys):
+    """Свойства прослоя считаются вручную (Кгл 0,0144, Кп 0,2, Кв 0,25, Кпр 71,554 мД); таблица РИГИС — файл .xlsx,
+    который читает страница «Подбор компоновки»; без кривой пористости прослой не признаётся коллектором."""
+    las, tops = _petro_well(make_las, tmp_path)
+    code, out = _run(capsys, "petro", las, "--tops", str(tops))
+    assert code == 0 and "Ошибка" not in out and "Предупреждение" not in out
+    assert "Кгл: ГК 40–120 API, модель «Ларионов, древние породы»" in out and "Кп: по плотности (скелет 2,65, флюид 1 г/см³)" in out
+    assert "Свойства пластов (2 строки):" in out and "Скв-1: есть все нужные кривые — ГК, плотность, УЭС" in out
+    rows = [ln.split() for ln in out.splitlines() if ln.startswith(("Ю1 кровля", "Прослой"))]
+    assert [r[:5] for r in rows] == [["Ю1", "кровля", "–", "Прослой", "кровля"], ["Прослой", "кровля", "–", "Ю1", "подошва"]]
+    assert rows[0][5:] == ["Скв-1", "1000.0", "1060.0", "60.0", "0.836", "0.079", "0.079", "1.0", "1.082", "0.0", "НК"]
+    assert rows[1][5:] == ["Скв-1", "1060.0", "1080.0", "20.0", "0.014", "0.2", "0.2", "0.25", "71.554", "98.0", "К"]
+    assert "Файл:" not in out and "черновик" in out
+    book = tmp_path / "ригис.xlsx"
+    code, out = _run(capsys, "petro", las, "--tops", str(tops), "--out", str(book))
+    assert code == 0 and f"Файл: {book}" in out and "открывается на странице «Подбор компоновки»" in out
+    slices, names = read_rigis_table(str(book))
+    assert len(slices) == 2 and names["vsh"] == "Кгл"
+    shale, sand = slices
+    assert (shale.well, shale.formation, shale.top, shale.bottom, shale.h) == ("Скв-1", "Ю1", 1000.0, 1060.0, 60.0)
+    assert (shale.vsh, shale.phi, shale.sw) == pytest.approx((0.8359, 0.0788, 1.0), abs=1e-4)
+    assert (shale.collector, shale.perm, shale.saturation) == ("НК", 0.0, "неколлектор")
+    assert (sand.formation, sand.top, sand.bottom, sand.h, sand.top_tvd) == ("Прослой", 1060.0, 1080.0, 20.0, 0.0)
+    assert (sand.vsh, sand.phit, sand.phi, sand.sw, sand.res) == pytest.approx((0.0144, 0.2, 0.2, 0.25, 40.0), abs=1e-4)
+    assert (sand.perm, sand.collector, sand.saturation) == (pytest.approx(71.554, abs=1e-3), "К", "нефть")
+    csv = tmp_path / "ригис.csv"
+    code, out = _run(capsys, "petro", las, "--tops", str(tops), "--vsh", "linear", "--phi-from", "nphi", "--out", str(csv))
+    assert code == 0 and "Скв-1: нет кривой для пористости (по нейтронной) — Кп и Кпр не считаются" in out
+    lines = csv.read_bytes().decode("utf-8-sig").splitlines()
+    assert lines[0].startswith("№ скважины;Свита / пласт;Кровля, иг;") and lines[0].endswith("Коллектор *")
+    assert lines[1].endswith(";;;0.9375;0.0;;;неколлектор;НК")                         # Кп, Кпр и Кв пустые
+    assert lines[2].startswith("Скв-1;Прослой;1060.0;1080.0;") and lines[2].endswith(";;;0.0625;0.0;;;неколлектор;НК")
+
+
+def test_petro_explains_bad_input(make_las, tmp_path, capsys):
+    las, tops = _petro_well(make_las, tmp_path)
+    code, out = _run(capsys, "petro", las, "--tops", str(tops), "--gr-max", "30")
+    assert code == 1 and "Ошибка: ГК глин должен быть больше ГК коллектора" in out
+    code, out = _run(capsys, "petro", las, "--tops", str(tops), "--rw", "0")
+    assert code == 1 and "параметр «сопротивление пластовой воды» должен быть больше нуля" in out
+    other = tmp_path / "таблица.txt"
+    code, out = _run(capsys, "petro", las, "--tops", str(tops), "--out", str(other))
+    assert code == 1 and "--out должен быть .xlsx (таблица РИГИС) или .csv" in out and not other.exists()
+    with pytest.raises(SystemExit) as exit_info:                    # --tops обязателен: argparse печатает справку
+        cli.main(["corr", "petro", las])
+    assert exit_info.value.code == 2 and "--tops" in capsys.readouterr().err
