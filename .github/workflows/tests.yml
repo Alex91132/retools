@@ -57,6 +57,10 @@ jobs:
           python -c "import streamlit, plotly, matplotlib; print('Streamlit', streamlit.__version__, 'plotly', plotly.__version__, 'matplotlib', matplotlib.__version__)"
       - name: Тесты — со страницами Streamlit
         run: pytest -q
+      - name: Запуск в один клик — run.sh --check
+        # Скрипт для Linux и macOS от начала до конца: окружение, установка, импорт.
+        # Сервер не запускается (--check); запустить.bat так проверить нельзя — раннер Linux.
+        run: bash run.sh --check
 
   wheel:
     # Регрессия на упаковку: раньше фикстуры читались из tests/ и после
