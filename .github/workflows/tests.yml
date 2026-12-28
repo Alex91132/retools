@@ -36,6 +36,28 @@ jobs:
       - name: CLI запускается
         run: python -m retools --help
 
+  ui:
+    # Тесты страниц Streamlit: без extra [ui] они пропускаются, и в матрице выше
+    # проверяются только расчёты. Streamlit AppTest поднимает страницу в том же
+    # процессе — браузер не нужен. Отдельное задание, чтобы числа матрицы («как в CI»)
+    # не менялись. Streamlit берётся свежий с PyPI: так видно, когда новая версия
+    # меняет поведение элементов, на которое опираются страницы.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Зависимости
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,ui]"
+          python -c "import streamlit, plotly, matplotlib; print('Streamlit', streamlit.__version__, 'plotly', plotly.__version__, 'matplotlib', matplotlib.__version__)"
+      - name: Тесты — со страницами Streamlit
+        run: pytest -q
+
   wheel:
     # Регрессия на упаковку: раньше фикстуры читались из tests/ и после
     # `pip install` падало FileNotFoundError.
