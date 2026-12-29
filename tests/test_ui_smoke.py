@@ -122,3 +122,39 @@ def _oip(at):
         if df is not None and "НГЗ, тыс. т" in list(df.columns):
             return float(df["НГЗ, тыс. т"].iloc[0])
     raise AssertionError("таблица рейтинга не найдена")
+
+
+def _console_warnings(monkeypatch, page):
+    """Что Streamlit пишет в консоль уровня «предупреждение» при прогоне страницы —
+    то есть в окно запуска. Логгеры Streamlit не передают записи корневому, поэтому
+    перехватывается сам метод warning."""
+    import logging
+
+    seen = []
+    original = logging.Logger.warning
+
+    def warning(self, message, *args, **kwargs):
+        if self.name.startswith("streamlit"):
+            seen.append(message % args if args else message)
+        return original(self, message, *args, **kwargs)
+
+    monkeypatch.setattr(logging.Logger, "warning", warning)
+    AppTest.from_function(page, default_timeout=900).run()
+    return seen
+
+
+_NOISY = ("Please replace", "hide_index", "Arrow-incompatible")
+
+
+def test_rigis_page_is_quiet_in_the_console(monkeypatch):
+    """0.8.0: при каждой загрузке страницы в окне запуска — «Please replace `use_container_width`
+    with `width`», замечание про hide_index в редакторе зон (после отбора пустых строк индекс
+    переставал быть 0, 1, 2…) и «Converting Arrow-incompatible dataframe columns» для таблицы
+    прорывов (в одной колонке числа и «нет»)."""
+    noisy = [m for m in _console_warnings(monkeypatch, _rigis_page) if any(p in m for p in _NOISY)]
+    assert noisy == [], noisy
+
+
+def test_gtm_page_is_quiet_in_the_console(monkeypatch):
+    noisy = [m for m in _console_warnings(monkeypatch, _gtm_page) if any(p in m for p in _NOISY)]
+    assert noisy == [], noisy

@@ -14,8 +14,11 @@ from retools import ui_correlation, ui_gtm, ui_rigis, ui_theme
 from retools.cpvt import CPVT
 from retools.fa import Scenario, decompose
 from retools.pallets import default_pallets
+from retools.ui_console import silence_connection_reset
 
 st.set_page_config(page_title="RE Tools", page_icon="🛢️", layout="wide")
+# в консоль — то есть в окно запуска — не должен попадать трейсбек об обрыве соединения
+silence_connection_reset()
 
 
 @st.cache_data(show_spinner=False)

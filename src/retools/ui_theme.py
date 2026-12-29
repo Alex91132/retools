@@ -8,7 +8,21 @@
 
 from __future__ import annotations
 
+import inspect
+
 import plotly.graph_objects as go
+import streamlit as st
+
+# Ширина «на всю колонку» для элементов Streamlit. С версии 1.49 у них есть
+# width='stretch', а use_container_width объявлен устаревшим: после 2025-12-31 его
+# удалят, а пока каждый вызов пишет предупреждение — в том числе в окно запуска.
+# Для более старых версий остаётся прежний параметр; смотрим на сигнатуры самих
+# элементов, а не на номер версии.
+STRETCH = ({"width": "stretch"}
+           if all("width" in inspect.signature(e).parameters
+                  for e in (st.dataframe, st.data_editor, st.plotly_chart, st.button,
+                            st.form_submit_button, st.download_button))
+           else {"use_container_width": True})
 
 # цвета для величин: нефть, жидкость, вода, давление, закачка
 COLORS = {
@@ -47,4 +61,4 @@ def style(fig: go.Figure, height: int = 320, legend: bool = True) -> go.Figure:
     return fig
 
 
-__all__ = ["COLORS", "MPL_RC", "style"]
+__all__ = ["COLORS", "MPL_RC", "STRETCH", "style"]

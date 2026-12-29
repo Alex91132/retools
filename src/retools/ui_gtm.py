@@ -205,7 +205,7 @@ def render():
                 state.gtm_objs_key = key
         objs = state.gtm_objs_built
     st.subheader("Скважины")
-    df = st.data_editor(_to_df(state.gtm_rows), num_rows="dynamic", use_container_width=True, key="gtm_table",
+    df = st.data_editor(_to_df(state.gtm_rows), num_rows="dynamic", **ui_theme.STRETCH, key="gtm_table",
                         hide_index=True, column_config=WELL_CFG, height=430)
     st.caption("↔ На узком экране таблица прокручивается вбок.")
     rows_in = _from_df(df, state.gtm_rows)
@@ -234,7 +234,7 @@ def render():
         "№": r["A"], "Скважина": r["E"], "Тип": r["K"], "Qж, м³/сут": round(r["BC"], 1), "Qн, т/сут": round(r["BE"], 1),
         "Обв., %": round(r["BD"], 1), "ПИ": round(r["DF"], 3), "Jd": round(r["CF"], 3),
         "НГЗ, тыс. т": round(r["AZ"], 1), "НИЗ, тыс. т": round(r["BB"], 1), "КИН потенц.": round(r["BA"], 3)}
-        for r in rating]), hide_index=True, use_container_width=True, column_config=RATING_CFG)
+        for r in rating]), hide_index=True, **ui_theme.STRETCH, column_config=RATING_CFG)
     st.download_button("Рейтинг в Excel", _xlsx(rating, rows, months), file_name="расчёт_добычи.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                        help="Три листа: рейтинг, расчёт добычи по строкам, сводка по месяцам.")
@@ -251,13 +251,13 @@ def render():
     f_q.add_trace(go.Scatter(x=dates, y=[m["q_liq"] for m in months], name="Qж, м³/сут",
                              line=dict(color=COLORS["liq"])))
     f_q.update_layout(title="Дебиты", yaxis_title="т/сут · м³/сут")
-    g1.plotly_chart(ui_theme.style(f_q), use_container_width=True)
+    g1.plotly_chart(ui_theme.style(f_q), **ui_theme.STRETCH)
 
     f_w = go.Figure()
     f_w.add_trace(go.Scatter(x=dates, y=[m["water_cut"] for m in months], name="Обводнённость",
                              line=dict(color=COLORS["water"])))
     f_w.update_layout(title="Обводнённость", yaxis_title="%", showlegend=False)
-    g2.plotly_chart(ui_theme.style(f_w, legend=False), use_container_width=True)
+    g2.plotly_chart(ui_theme.style(f_w, legend=False), **ui_theme.STRETCH)
 
     f_p = go.Figure()
     f_p.add_trace(go.Scatter(x=dates, y=[m["p_res"] for m in months], name="Рпл",
@@ -265,7 +265,7 @@ def render():
     f_p.add_trace(go.Scatter(x=dates, y=[m["p_wf"] for m in months], name="Рзаб",
                              line=dict(color=COLORS["p_wf"])))
     f_p.update_layout(title="Давления", yaxis_title="атм")
-    g3.plotly_chart(ui_theme.style(f_p), use_container_width=True)
+    g3.plotly_chart(ui_theme.style(f_p), **ui_theme.STRETCH)
     by_year = {}
     for m in months:
         y = by_year.setdefault(m["date"].year, {"Год": m["date"].year, "Нефть, тыс. т": 0.0, "Жидкость, тыс. м³": 0.0})
@@ -287,16 +287,16 @@ def render():
         f_q.add_trace(go.Scatter(x=t, y=[r["BE"] for r in w], name="Qн, т/сут", line=dict(color=COLORS["oil"])))
         f_q.add_trace(go.Scatter(x=t, y=[r["BC"] for r in w], name="Qж, м³/сут", line=dict(color=COLORS["liq"])))
         f_q.update_layout(title="Дебиты скважины", yaxis_title="т/сут · м³/сут")
-        g1.plotly_chart(ui_theme.style(f_q, height=300), use_container_width=True)
+        g1.plotly_chart(ui_theme.style(f_q, height=300), **ui_theme.STRETCH)
 
         f_w = go.Figure()
         f_w.add_trace(go.Scatter(x=t, y=[r["BD"] for r in w], name="Обводнённость", line=dict(color=COLORS["water"])))
         f_w.update_layout(title="Обводнённость", yaxis_title="%", showlegend=False)
-        g2.plotly_chart(ui_theme.style(f_w, height=300, legend=False), use_container_width=True)
+        g2.plotly_chart(ui_theme.style(f_w, height=300, legend=False), **ui_theme.STRETCH)
 
         f_p = go.Figure()
         f_p.add_trace(go.Scatter(x=t, y=[r["CL"] for r in w], name="Рпл истощ.", line=dict(color=COLORS["p_res"])))
         f_p.add_trace(go.Scatter(x=t, y=[r["DY"] for r in w], name="Рпл завод.", line=dict(color=COLORS["inj"])))
         f_p.update_layout(title="Давления", yaxis_title="атм")
-        g3.plotly_chart(ui_theme.style(f_p, height=300), use_container_width=True)
+        g3.plotly_chart(ui_theme.style(f_p, height=300), **ui_theme.STRETCH)
 
