@@ -246,7 +246,7 @@ def test_petro_prints_table_and_writes_rigis(make_las, tmp_path, capsys):
     las, tops = _petro_well(make_las, tmp_path)
     code, out = _run(capsys, "petro", las, "--tops", str(tops))
     assert code == 0 and "Ошибка" not in out and "Предупреждение" not in out
-    assert "Кгл: ГК 40–120 API, модель «Ларионов, древние породы»" in out and "Кп: по плотности (скелет 2,65, флюид 1 г/см³)" in out
+    assert "Кгл: ГК 40–120 API, модель «Ларионов, молодые отложения»" in out and "Кп: по плотности (скелет 2,65, флюид 1 г/см³)" in out
     assert "Свойства пластов (2 строки):" in out and "Скв-1: есть все нужные кривые — ГК, плотность, УЭС" in out
     rows = [ln.split() for ln in out.splitlines() if ln.startswith(("Ю1 кровля", "Прослой"))]
     assert [r[:5] for r in rows] == [["Ю1", "кровля", "–", "Прослой", "кровля"], ["Прослой", "кровля", "–", "Ю1", "подошва"]]

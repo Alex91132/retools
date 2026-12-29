@@ -15,8 +15,8 @@ import numpy as np
 from .layers import layer_rows
 from .well import Well
 
-VSH_MODELS = {"linear": "линейная", "larionov": "Ларионов, древние породы",
-              "larionov_young": "Ларионов, молодые отложения", "stieber": "Стибера"}
+VSH_MODELS = {"linear": "линейная", "larionov_young": "Ларионов, молодые отложения",
+              "larionov_old": "Ларионов, древние породы", "stieber": "Стибера"}
 PHI_SOURCES = {"rhob": "по плотности", "nphi": "по нейтронной"}
 PETRO_COLUMNS = ["Пласт", "Скважина", "Кровля MD, м", "Подошва MD, м", "Мощность MD, м", "Кгл", "Кп общ", "Кп эфф", "Кв",
                  "Кпр, мД", "Коллектор, %", "Коллектор"]
@@ -31,7 +31,7 @@ class PetroParams:
     """Параметры на все скважины. Единицы: ГК — API; плотности — г/см³; Rw — Ом·м; Кп и Кгл — доли единицы."""
     gr_min: float = 40.0                 # ГК чистого неглинистого коллектора
     gr_max: float = 120.0                # ГК глин
-    vsh_model: str = "larionov"          # linear | larionov | larionov_young | stieber
+    vsh_model: str = "larionov_young"   # linear | larionov_young | larionov_old | stieber
     phi_from: str = "rhob"               # rhob | nphi
     rhoma: float = 2.65                  # плотность скелета (кварц 2,65)
     rhofl: float = 1.0                   # плотность флюида в зоне исследования
@@ -88,15 +88,19 @@ def gamma_index(gr, p: PetroParams) -> np.ndarray:
 
 
 def vsh_from_gr(gr, p: PetroParams) -> np.ndarray:
-    """Кгл по гамма-каротажу: линейная, Ларионова (древние и молодые отложения) или Стибера — от 0 до 1."""
+    """Кгл по гамма-каротажу: линейная, Ларионова (молодые и древние отложения) или Стибера — от 0 до 1.
+
+    Ларионов (1969): 0,083·(2^(3,7·Iгр) − 1) — молодые (третичные) отложения,
+    0,33·(2^(2·Iгр) − 1) — древние (дотретичные) породы.
+    """
     p.validate()
     igr = gamma_index(gr, p)
     if p.vsh_model == "linear":
         v = igr
-    elif p.vsh_model == "larionov":
-        v = 0.083 * (2.0 ** (3.7 * igr) - 1.0)
     elif p.vsh_model == "larionov_young":
-        v = 0.083 * (2.0 ** (3.7 * igr) - 1.7)
+        v = 0.083 * (2.0 ** (3.7 * igr) - 1.0)
+    elif p.vsh_model == "larionov_old":
+        v = 0.33 * (2.0 ** (2.0 * igr) - 1.0)
     else:
         v = igr / (3.0 - 2.0 * igr)
     return np.where(np.isfinite(gr), np.clip(v, 0.0, 1.0), np.nan)

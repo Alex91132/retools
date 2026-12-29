@@ -126,9 +126,9 @@ def test_scale_and_order_switch(demo):
     at.run()
     assert not at.exception, _errors(at)
     assert any("Шкала: АО, м" in c.value for c in at.caption)
-    _one(at.sidebar, "selectbox", "Шкала глубины").select("по кровле пласта — подвес")
+    _one(at.sidebar, "selectbox", "Шкала глубины").select("по отбивке кровли пласта")
     at.run()
-    _one(at.sidebar, "selectbox", "Кровля, на которую").select("Ю1 подошва")
+    _one(at.sidebar, "selectbox", "Отбивка, по которой").select("Ю1 подошва")
     _one(at.sidebar, "number_input", "Верх, м").set_value(-20.0)
     _one(at.sidebar, "number_input", "Низ, м").set_value(40.0)
     at.run()
@@ -432,7 +432,7 @@ def test_petro_tab_table_rigis_and_litho_track(demo):
     assert row["Скважина"] == "Демо-101" and row["Кгл"] == pytest.approx(0.0, abs=1e-9) and row["Кп эфф"] == pytest.approx(0.2112, abs=1e-3)
     assert row["Кв"] == pytest.approx(0.1954, abs=1e-3) and row["Кпр, мД"] == pytest.approx(91.4, abs=0.2) and row["Коллектор"] == "К"
     assert set(table["Коллектор"]) == {"К", "НК"} and float(row["Коллектор, %"]) == pytest.approx(76.9, abs=0.1)
-    assert any("Кгл: ГК 40–120 API, модель «Ларионов, древние породы»" in c.value for c in at.caption)   # умолчания — как в CLI
+    assert any("Кгл: ГК 40–120 API, модель «Ларионов, молодые отложения»" in c.value for c in at.caption)   # умолчания — как в CLI
     assert not any("нет ГК" in c.value for c in at.caption)
     assert ui_correlation._petro_params(at.session_state) == PetroParams()
     linear = petro_rows(wells, demo_tops(), replace(PetroParams(), vsh_model="linear"))
