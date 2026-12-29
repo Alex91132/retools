@@ -172,7 +172,7 @@ def _late_selection(current: str, state=None):
         if key == current:
             continue
         try:
-            event = slot.plotly_chart(fig, use_container_width=True, key=key, config={"displaylogo": False},
+            event = slot.plotly_chart(fig, **ui_theme.STRETCH, key=key, config={"displaylogo": False},
                                       on_select="rerun", selection_mode=mode)
         finally:
             slot.empty()                            # сама схема не нужна — только состояние её виджета
@@ -233,7 +233,7 @@ def _source() -> None:
     c1, c2, c3 = st.columns([3, 3, 2])
     with c1.form("corr_folder_form"):               # форма: Enter в поле или кнопка открывают папку сразу
         folder = st.text_input("Папка с каротажем (.las) и инклинометрией (.dev)", placeholder=r"C:\скважины")
-        if st.form_submit_button("Открыть из папки", type="primary", use_container_width=True):
+        if st.form_submit_button("Открыть из папки", type="primary", **ui_theme.STRETCH):
             _open_folder(folder)
     files = c2.file_uploader("или перетащите файлы сюда", type=["las", "dev"], accept_multiple_files=True,
                              key="corr_files")
@@ -247,7 +247,7 @@ def _source() -> None:
             paths.append(str(path))
         st.session_state.corr_files_seen = names
         _load(paths, f"загрузка: {len(paths)} файлов")
-    if c3.button("Демо-пример: 3 скважины", use_container_width=True, key="corr_demo"):
+    if c3.button("Демо-пример: 3 скважины", **ui_theme.STRETCH, key="corr_demo"):
         _reset(demo_wells(), [demo_tops("основная")], "демо-разрез: три синтетические скважины, кровли известны заранее", [])
 
 
@@ -358,7 +358,7 @@ def _tops(wells) -> Scheme:
     st.caption("Глубины правятся прямо в таблице; строку можно добавить («+» внизу) и удалить. Перенесённые "
                "сопоставлением кровли сначала попадают в отдельный вариант — вкладка «Варианты».")
     frame = pd.DataFrame(scheme.table(), columns=TOP_COLUMNS)
-    edited = st.data_editor(frame, num_rows="dynamic", use_container_width=True, hide_index=True,
+    edited = st.data_editor(frame, num_rows="dynamic", **ui_theme.STRETCH, hide_index=True,
                             key=f"corr_tops_{state.get('corr_tops_ver', 0)}",
                             column_config={"Скважина": st.column_config.SelectboxColumn(options=[w.name for w in wells]),
                                            "MD, м": st.column_config.NumberColumn(format="%.1f", step=0.1)})
@@ -431,7 +431,7 @@ def _panel(wells, scheme, cfg: dict) -> None:
         kind = "drag"
     key = f"corr_panel_{state.get('corr_ver', 0)}_{kind}"
     fig = panel_figure(panel, pick_mode=pick_mode, px_per_m=cfg["px_per_m"], drag_mode=drag_mode)
-    kwargs = dict(use_container_width=True, key=key, config={"displaylogo": False})
+    kwargs = dict(**ui_theme.STRETCH, key=key, config={"displaylogo": False})
     if pick_mode:
         kwargs.update(on_select="rerun", selection_mode=("points",))
     elif drag_mode:          # рамка перетаскивания приходит рамкой (box), а строго вертикальная — контуром (lasso)
@@ -504,11 +504,11 @@ def _survey(wells) -> None:
         for msg in t.check():
             if msg not in t.notes:
                 st.warning(msg)
-        st.plotly_chart(ui_theme.style(survey_figure(t, w.name), height=330, legend=False), use_container_width=True,
+        st.plotly_chart(ui_theme.style(survey_figure(t, w.name), height=330, legend=False), **ui_theme.STRETCH,
                         key=f"corr_traj_{w.name}", config={"displaylogo": False})
         rows += [{"Скважина": w.name, **r} for r in t.rows()]
     if rows:
-        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True, height=240, key="corr_survey_table")
+        st.dataframe(pd.DataFrame(rows), hide_index=True, **ui_theme.STRETCH, height=240, key="corr_survey_table")
 
 
 def _blank(frame: pd.DataFrame) -> pd.DataFrame:
@@ -583,14 +583,14 @@ def _matching(wells, scheme) -> None:
                "связи по найденному соответствию, справа цель после деформации: сравните её форму с источником.")
     for note in mt.notes:
         st.warning(note)
-    st.plotly_chart(match_figure(mt), use_container_width=True, key=f"corr_m_fig_{m.uid}", config={"displaylogo": False})
+    st.plotly_chart(match_figure(mt), **ui_theme.STRETCH, key=f"corr_m_fig_{m.uid}", config={"displaylogo": False})
     st.caption("Сопоставление — черновик: алгоритм находит наилучшее из возможных соответствий кривых, а не доказанную "
                "корреляцию. Перенесённые кровли попадают в отдельный вариант с источником «авто» и ничего не меняют "
                "в основном — утверждает их человек.")
     st.markdown("**Перенесённые кровли**")
     if m.transfers:
         table = _blank(pd.DataFrame(m.table()))
-        st.dataframe(table, hide_index=True, use_container_width=True, key=f"corr_m_table_{m.uid}",
+        st.dataframe(table, hide_index=True, **ui_theme.STRETCH, key=f"corr_m_table_{m.uid}",
                      column_config={**_number_formats([c for c in table.columns if c not in ("Пласт", "Примечание", "Качество (r)")], "%.1f"),
                                     "Качество (r)": st.column_config.NumberColumn(format="%.3f")})
         if len(m.moved) < len(m.transfers):
@@ -630,7 +630,7 @@ def _layers(wells, scheme) -> None:
                 "или в таблице справа.")
         return
     layers = _blank(pd.DataFrame(rows, columns=layer_columns(wells, gr_cut)).rename(columns=PAGE_NAMES))
-    st.dataframe(layers, hide_index=True, use_container_width=True, key="corr_layers",
+    st.dataframe(layers, hide_index=True, **ui_theme.STRETCH, key="corr_layers",
                  column_config={**_number_formats([c for c in layers.columns if c not in ("Пласт", "Скважина") and "медиана" not in c], "%.1f"),
                                 **_number_formats([c for c in layers.columns if "медиана" in c], "%.3f")})
     st.caption("Глубины и мощности — в метрах, ГК — API; «Коллектор» — доля точек ГК ниже отсечки из боковой панели"
@@ -638,7 +638,7 @@ def _layers(wells, scheme) -> None:
                + "; медианы УЭС, НК, ПЛ, АК и ПС — по точкам каротажа внутри пласта.")
     st.markdown("**Сравнение скважин** — по парам слева направо")
     compare = _blank(pd.DataFrame(compare_rows(ordered, scheme, rows), columns=COMPARE_COLUMNS).rename(columns=PAGE_NAMES))
-    st.dataframe(compare, hide_index=True, use_container_width=True, key="corr_compare",
+    st.dataframe(compare, hide_index=True, **ui_theme.STRETCH, key="corr_compare",
                  column_config={"Расстояние, м": st.column_config.NumberColumn(format="%d"),
                                 **_number_formats([c for c in compare.columns if c not in ("Пласт", "Скважина A", "Скважина B", "Расстояние, м")], "%.2f")})
     st.caption("A и B — скважины пары; Δ — разница (B − A): мощности по вертикали и по стволу, глубина кровли. «Наклон» — "
@@ -714,7 +714,7 @@ def _petro(wells, scheme) -> None:
                 "кровли — кликом по схеме или в таблице справа.")
         return
     st.dataframe(_blank(pd.DataFrame(rows, columns=PETRO_COLUMNS).rename(columns=PAGE_NAMES)), hide_index=True,
-                 use_container_width=True, key="corr_petro_table",
+                 **ui_theme.STRETCH, key="corr_petro_table",
                  column_config={**_number_formats(["Кгл", "Кп общ", "Кп эфф", "Кв"], "%.3f"),
                                 **_number_formats(["Кпр, мД"], "%.1f"), **_number_formats(["Коллектор, %"], "%.0f"),
                                 **_number_formats([c for c in PAGE_NAMES.values() if c.startswith("Мощн.") or c.endswith(", м")], "%.1f")})
@@ -723,10 +723,10 @@ def _petro(wells, scheme) -> None:
     st.markdown("**Таблица РИГИС** — по строке на пласт и скважину, для страницы «Подбор компоновки»")
     c1, c2 = st.columns(2)
     c1.download_button("Таблица РИГИС (Excel)", rigis_xlsx(rigis), "ригис.xlsx",
-                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True,
+                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", **ui_theme.STRETCH,
                        key="corr_dl_rigis")
     c2.download_button("Таблица РИГИС (CSV)", rows_csv(RIGIS_COLUMNS, rigis), "ригис.csv", "text/csv; charset=utf-8",
-                       use_container_width=True, key="corr_dl_rigis_csv")
+                       **ui_theme.STRETCH, key="corr_dl_rigis_csv")
     st.caption("Лист открывается на странице «Подбор компоновки» как выгрузка РИГИС: неколлекторные пласты идут с Кпр = 0 "
                "и пометкой «НК» — их строки можно удалить перед расчётом.")
 
@@ -764,7 +764,7 @@ def _variants(wells, scheme) -> None:
     rows = difference_rows(scheme, variants)
     if rows:
         table = _blank(pd.DataFrame(rows, columns=DIFF_COLUMNS))
-        st.dataframe(table, hide_index=True, use_container_width=True, key="corr_diff",
+        st.dataframe(table, hide_index=True, **ui_theme.STRETCH, key="corr_diff",
                      column_config=_number_formats([c for c in table.columns if c.endswith("м")], "%.2f"))
         st.caption("«Вариант ниже» или «выше» — кровля в варианте на столько метров глубже или выше, чем в основном; "
                    "«нет в основном» — в основном варианте этой кровли в скважине нет.")
@@ -773,14 +773,14 @@ def _variants(wells, scheme) -> None:
     for i, s in enumerate(variants):
         c1, c2, c3 = st.columns([5, 1.7, 1])
         c1.caption(f"«{s.name}» — {len(s.tops)} отбивок: " + ", ".join(dict.fromkeys(t.well for t in s.tops)))
-        if c2.button("Принять в основной", key=f"corr_var_ok_{i}", use_container_width=True,
+        if c2.button("Принять в основной", key=f"corr_var_ok_{i}", **ui_theme.STRETCH,
                      help="Кровли варианта заменят отбивки того же пласта в тех же скважинах и добавят недостающие; "
                           "вариант снимается со схемы"):
             state.corr_schemes = [accept_variant(scheme, s)] + [x for j, x in enumerate(variants) if j != i]
             state.corr_tops_ver = state.get("corr_tops_ver", 0) + 1     # таблица кровлей — уже с принятыми
             st.toast(f"Вариант «{s.name}» принят: {len(s.tops)} кровлей в основном варианте")
             st.rerun()
-        if c3.button("Убрать", key=f"corr_var_off_{i}", use_container_width=True):
+        if c3.button("Убрать", key=f"corr_var_off_{i}", **ui_theme.STRETCH):
             state.corr_schemes = [scheme] + [x for j, x in enumerate(variants) if j != i]
             st.rerun()
 
@@ -812,25 +812,25 @@ def _downloads(wells, scheme, cfg: dict) -> None:
             else "высота листа 24 см;")
     c1, c2, c3 = st.columns(3)
     c1.download_button("Картинка PNG", _image(panel, "png", **kw), "корреляционная_схема.png", "image/png",
-                       use_container_width=True, key="corr_dl_png")
+                       **ui_theme.STRETCH, key="corr_dl_png")
     c2.download_button("Схема SVG", _image(panel, "svg", **kw), "корреляционная_схема.svg", "image/svg+xml",
-                       use_container_width=True, key="corr_dl_svg")
+                       **ui_theme.STRETCH, key="corr_dl_svg")
     c3.download_button("Схема PDF", _image(panel, "pdf", **kw), "корреляционная_схема.pdf", "application/pdf",
-                       use_container_width=True, key="corr_dl_pdf")
+                       **ui_theme.STRETCH, key="corr_dl_pdf")
     st.caption(f"{note} ширина дорожки 4 см. SVG и PDF — векторные: в отчёт вставляются без потери качества; "
                "PNG при печати «в натуральную величину» сохраняет масштаб.")
     st.markdown("**Отметки и таблицы**")
     c1, c2, c3 = st.columns(3)
     c1.download_button("Отметки JSON (все варианты)", schemes_json(state.corr_schemes), "отметки.json",
-                       "application/json", use_container_width=True, key="corr_dl_json")
+                       "application/json", **ui_theme.STRETCH, key="corr_dl_json")
     c2.download_button("Отметки CSV (основной вариант)", scheme_csv(scheme), "отметки.csv",
-                       "text/csv; charset=utf-8", use_container_width=True, key="corr_dl_csv")
+                       "text/csv; charset=utf-8", **ui_theme.STRETCH, key="corr_dl_csv")
     c3.download_button("Книга Excel",
                        _book(wells, state.corr_schemes, state.get("corr_gr_cut") or None, state.get("corr_matchings", []),
                              _rigis(wells, scheme)),
                        "корреляционная_схема.xlsx",
                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                       use_container_width=True, key="corr_dl_xlsx")
+                       **ui_theme.STRETCH, key="corr_dl_xlsx")
     st.caption("Книга Excel: листы «РИГИС» (когда отбиты кровли — параметры петрофизики во вкладке «Петрофизика»), "
                "«Отметки», «Пласты», «Сравнение», «Варианты», «Сопоставление», «Инклинометрия» и «Скважины» — пустые "
                "листы не создаются.")

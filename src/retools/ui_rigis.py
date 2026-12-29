@@ -201,7 +201,7 @@ def _object_editor():
         fig.update_xaxes(title_text="Рпл, атм")
         fig.update_layout(height=280, margin=dict(l=10, r=10, t=40, b=10), legend=dict(orientation="h", y=-0.35))
         ui_theme.style(fig, height=int(fig.layout.height or 320))
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig, **ui_theme.STRETCH)
         st.caption("Матбаланс текущего объекта, решённый заново. В книге ниже ~124 атм «Подбор параметра» не "
                    "сошёлся (невязка до −830), поэтому кривые книги там отличаются.")
 
@@ -216,8 +216,8 @@ def _settings(case: RigisCase) -> RigisCase:
         if not df.empty:
             # пустые строки примера (все параметры нулевые) занимали весь экран
             param_cols = [c for c in cols.values() if c != "№"]
-            df = df[df[param_cols].fillna(0).abs().sum(axis=1) > 0]
-        ed = st.data_editor(df, hide_index=True, num_rows="dynamic", key="zones", use_container_width=True)
+            df = df[df[param_cols].fillna(0).abs().sum(axis=1) > 0].reset_index(drop=True)
+        ed = st.data_editor(df, hide_index=True, num_rows="dynamic", key="zones", **ui_theme.STRETCH)
         st.caption("h эфф — эффективная толщина; Rконт — радиус контура питания; "
                    "ППД/доб — отношение закачки к добыче. Строку можно добавить внизу таблицы.")
 
@@ -370,18 +370,18 @@ def _lateral_block(case, comp, mode_txt, key="auto"):
              f"{well}: компоновка при пределе обводнённости {mode_txt} {comp.max_wc:g}%")
     _planshet_fig = _planshet(case, comp, title)
     st.plotly_chart(ui_theme.style(_planshet_fig, height=int(_planshet_fig.layout.height or 420)),
-                    use_container_width=True, key=f"planshet_{key}")
+                    **ui_theme.STRETCH, key=f"planshet_{key}")
     c1, c2 = st.columns(2)
     with c1:
         st.markdown("**Фильтры**")
         st.dataframe(pd.DataFrame([{"Кровля, м": round(f.top, 1), "Подошва, м": round(f.bottom, 1),
                                     "Длина, м": round(f.length, 1), "Qж": round(f.q_liq, 1), "Qн": round(f.q_oil, 1),
                                     "Обв., %": round(f.water_cut, 1)} for f in comp.filters]), hide_index=True,
-                     use_container_width=True, key=f"filters_{key}")
+                     **ui_theme.STRETCH, key=f"filters_{key}")
         st.markdown("**Раскладка хвостовика**")
         st.dataframe(pd.DataFrame([{"Элемент": e.kind, "Кровля, м": round(e.top, 1), "Подошва, м": round(e.bottom, 1),
                                     "Длина, м": round(e.length, 1)} for e in liner(comp, case.rules)]),
-                     hide_index=True, use_container_width=True, height=260, key=f"liner_{key}")
+                     hide_index=True, **ui_theme.STRETCH, height=260, key=f"liner_{key}")
     with c2:
         st.markdown("**Изоляция** — участки, которые не вскрываются")
         st.dataframe(pd.DataFrame([{"Кровля, м": round(i.top, 1), "Подошва, м": round(i.bottom, 1),
@@ -389,7 +389,7 @@ def _lateral_block(case, comp, mode_txt, key="auto"):
                                     "Обв., %": round(i.water_cut, 0),
                                     "Переток по пласту, %": round(i.cross_frac * 100),
                                     "Пакеры": "; ".join(f"{a:.1f}–{b:.1f}" for a, b in i.packers)} for i in comp.isolations]),
-                     hide_index=True, use_container_width=True, key=f"iso_{key}")
+                     hide_index=True, **ui_theme.STRETCH, key=f"iso_{key}")
 
 
 def _watering_map(c_case, comp, fc, li: int, rho: float, title: str):
@@ -496,7 +496,7 @@ def _dynamics_charts(cases, variants, fkw, rho, rules, state):
                         f"Обводнённость срезов по месяцам — {name}")
     if fig is not None:
         ui_theme.style(fig, height=int(fig.layout.height or 320))
-        st.plotly_chart(fig, use_container_width=True, key=f"wmap_{name}_{li}")
+        st.plotly_chart(fig, **ui_theme.STRETCH, key=f"wmap_{name}_{li}")
         st.caption("Каждая строка — срез РИГИС, цвет — его обводнённость в этом месяце (у изолированных — то, что "
                    "они отдают перетоком). Тёмно-зелёные линии — границы фильтров. Видно, где и когда к стволу "
                    "приходит вода.")
@@ -508,7 +508,7 @@ def _dynamics_charts(cases, variants, fkw, rho, rules, state):
                             f"Разрез вдоль ствола, месяц {month} — {name}", fkw.get("barrier"))
         if fig is not None:
             ui_theme.style(fig, height=int(fig.layout.height or 320))
-            st.plotly_chart(fig, use_container_width=True, key=f"section_{name}_{li}")
+            st.plotly_chart(fig, **ui_theme.STRETCH, key=f"section_{name}_{li}")
             st.caption("Вода поднимается от ВНК, газ опускается от ГНК (Баклей–Леверетт с гравитацией). Когда фронт "
                        "доходит до ствола — прорыв. Показана только подошвенная часть; вода сбоку (законтурная, ППД) "
                        "на разрезе не видна — её прорыв в таблице ниже («Откуда вода»). Масштаб по вертикали растянут. "
@@ -691,7 +691,7 @@ def render():
                       xaxis_title=f"предел обводнённости {mode_txt}, %", yaxis_title="Qн, т/сут",
                       margin=dict(l=10, r=10, t=40, b=10), legend=dict(orientation="h", y=-0.3))
     ui_theme.style(fig, height=int(fig.layout.height or 320))
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, **ui_theme.STRETCH)
 
     # --- своя компоновка ---
     st.subheader("Своя компоновка — интервалы вручную")
@@ -734,7 +734,7 @@ def render():
     order = {"подобранная": 0, "своя": 1, "всё открыто": 2}
     cmp_df = cmp_df.sort_values("Вариант", key=lambda s: s.map(order)).reset_index(drop=True)
     cmp_df["Вариант"] = cmp_df["Вариант"].map(lambda v: f"★ {v}" if v == "подобранная" else f"   {v}")
-    st.dataframe(cmp_df, hide_index=True, use_container_width=True, column_config=cfg)
+    st.dataframe(cmp_df, hide_index=True, **ui_theme.STRETCH, column_config=cfg)
     st.caption("★ — подобранная компоновка; с ней сравниваются «своя» и «всё открыто».")
     for n in notes:
         st.warning(n)
@@ -783,7 +783,7 @@ def render():
     fig.update_xaxes(title_text="месяц")
     fig.update_layout(height=320, margin=dict(l=10, r=10, t=40, b=10), legend=dict(orientation="h", y=-0.3))
     ui_theme.style(fig, height=int(fig.layout.height or 320))
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, **ui_theme.STRETCH)
 
     def cum_at(f, month):
         ms = [m for m in f.months if m.month <= month]
@@ -832,14 +832,20 @@ def render():
                               "Под барьером, срезов": sum(1 for d in vert if d.get("barrier")) if vert else "—",
                               "Фронт неустойчив (Дитц), срезов": f"{len(unstable)} из {len(vert)}" if vert else "—"})
         if brows:
-            st.dataframe(pd.DataFrame(brows), hide_index=True, use_container_width=True)
+            table = pd.DataFrame(brows)
+            # Колонки вида «число или "нет"» Streamlit не приводит к Arrow и при каждой
+            # загрузке страницы пишет об этом в консоль — то есть в окно запуска.
+            mixed = [c for c in table.columns if table[c].map(lambda v: isinstance(v, str)).any()
+                     and table[c].map(lambda v: not isinstance(v, str)).any()]
+            table[mixed] = table[mixed].astype(str)
+            st.dataframe(table, hide_index=True, **ui_theme.STRETCH)
         st.caption("Прорыв — первый месяц, когда фронт вытесняющей фазы дошёл до забоя среза. «Фронт неустойчив» — "
                    "приток воды к срезу выше критического дебита Дитца: в пласте на таком режиме растёт конус, "
                    "а модель считает фронт плоским во всю ширину дренирования — вода придёт раньше расчёта. "
                    "ВНК и ГНК задаются в «Контактах» (абс. отметка, знак — как у столбцов АО); без них — фронт "
                    "с латерали.")
     st.markdown(f"**Итоги за {years} лет**")
-    st.dataframe(pd.DataFrame(econ_rows), hide_index=True, use_container_width=True)
+    st.dataframe(pd.DataFrame(econ_rows), hide_index=True, **ui_theme.STRETCH)
     st.caption(f"НГЗ дренируемого объёма подобранной компоновки: {fc.oip:.0f} тыс. т. Стоимость компоновки — по "
                "раскладке хвостовика на интервале от первого до последнего работающего среза.")
     state.econ_rows = econ_rows
