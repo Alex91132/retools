@@ -158,3 +158,13 @@ def test_rigis_page_is_quiet_in_the_console(monkeypatch):
 def test_gtm_page_is_quiet_in_the_console(monkeypatch):
     noisy = [m for m in _console_warnings(monkeypatch, _gtm_page) if any(p in m for p in _NOISY)]
     assert noisy == [], noisy
+
+
+def _theory_page():
+    from retools.ui_theory import render
+    render("gr")
+
+
+def test_theory_page_is_quiet_in_the_console(monkeypatch):
+    noisy = [m for m in _console_warnings(monkeypatch, _theory_page) if any(p in m for p in _NOISY)]
+    assert noisy == [], noisy

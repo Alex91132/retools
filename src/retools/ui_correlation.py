@@ -32,6 +32,7 @@ from .correlation.render_mpl import image_bytes, scale_to_mm
 from .correlation.render_plotly import DRAG_GRAB_PX, DRAG_MIN_PX
 from .correlation.render_plotly import drag_from_selection, figure as panel_figure, md_at_depth
 from .correlation.render_plotly import match_figure, pick_from_selection, survey_figure
+from .gis_theory import HINTS, THEORY_PAGE, THEORY_QUERY
 
 SCALE_KINDS = {"TVD (вертикальная)": "tvd", "MD (по стволу)": "md", "АО (абсолютные отметки)": "ao",
                "по отбивке кровли пласта": "hang", "пропорционально двум кровлям": "prop"}
@@ -260,8 +261,15 @@ def _load(paths, label: str) -> None:
 
 
 def _roles(wells) -> None:
-    """Какая кривая что показывает. Роли угаданы по названиям; здесь их можно переназначить."""
+    """Какая кривая что показывает. Роли угаданы по названиям; здесь их можно переназначить.
+
+    Ссылки над селекторами ведут в справочник «Методы ГИС» — что измеряет каждый метод, как
+    устроено измерение и что им измеряют; у каждого селектора — короткая подсказка о том же.
+    Ссылки — обычные (не st.page_link): тот требует реестра страниц и падает в тестах.
+    """
     with st.expander("Кривые: какая что показывает"):
+        links = " · ".join(f"[{ROLE_TITLE[r]}](./{THEORY_PAGE}?{THEORY_QUERY}={r})" for r in ROLES)
+        st.markdown(f"Что измеряет каждый метод и что им измеряют — [Справочник методов ГИС](./{THEORY_PAGE}): {links}")
         for w in wells:
             st.markdown(f"**{w.name}**: " + ", ".join(w.label(m) for m in w.curves))
             cols = st.columns(4)
@@ -272,7 +280,7 @@ def _roles(wells) -> None:
                 pick = cols[n % 4].selectbox(
                     f"{ROLE_TITLE[role]} ({ROLE_NAME[role]})", options,
                     index=0 if cur not in options else options.index(cur), key=f"corr_role_{w.name}_{role}",
-                    format_func=lambda m, l=labels: NONE if m == NONE else l[m])
+                    format_func=lambda m, l=labels: NONE if m == NONE else l[m], help=HINTS[role])
                 if pick == NONE:
                     w.roles.pop(role, None)
                 else:

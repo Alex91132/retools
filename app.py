@@ -10,7 +10,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import streamlit as st
 
-from retools import ui_correlation, ui_gtm, ui_rigis, ui_theme
+from retools import ui_correlation, ui_gtm, ui_rigis, ui_theory, ui_theme
 from retools.cpvt import CPVT
 from retools.fa import Scenario, decompose
 from retools.pallets import default_pallets
@@ -36,6 +36,10 @@ def page_gtm() -> None:
 
 def page_correlation() -> None:
     ui_correlation.render()
+
+
+def page_theory() -> None:
+    ui_theory.render()
 
 
 def page_pvt() -> None:
@@ -177,6 +181,7 @@ pages = {
     ],
     "Геология": [
         st.Page(page_correlation, title="Корреляция скважин", icon="🧱"),
+        st.Page(page_theory, title="Методы ГИС", icon="📚", url_path="page_gis_theory"),
     ],
     "Справочники": [
         st.Page(page_pvt, title="PVT-свойства", icon="🧪"),

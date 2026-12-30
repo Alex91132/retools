@@ -23,10 +23,10 @@ plot = ["plotly", "matplotlib"]
 [tool.setuptools.packages.find]
 where = ["src"]
 
-# Данные пакета: контрольные выгрузки и демо-проект для Streamlit.
+# Данные пакета: контрольные выгрузки, демо-проект для Streamlit и схемы справочника методов ГИС.
 # Раньше лежали в tests/ и после pip install были недоступны.
 [tool.setuptools.package-data]
-retools = ["data/*.json"]
+retools = ["data/*.json", "data/theory/*.svg"]
 
 [tool.pytest.ini_options]
 # Тесты должны проверять код этого репозитория, а не установленный пакет
