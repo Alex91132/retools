@@ -88,6 +88,7 @@ jobs:
           grids = default_pallets()
           assert set(grids) == {"mu", "kro_mix", "krw_mix"}, grids.keys()
           assert data_path("pallets_fixture.json").exists()
+          assert data_path("theory/res.svg").exists()        # схемы справочника методов ГИС (0.9.0)
           assert default_pallet() is not None
           print("данные пакета доступны из wheel:", sorted(grids))
           PY

@@ -34,23 +34,28 @@ def _well(gr=None, rhob=None, nphi=None, rt=None, unit_nphi="д.е."):
 
 
 def test_vsh_models_by_hand():
-    """Глинистый индекс и четыре модели: на середине шкалы значения считаются вручную; ниже ГК коллектора — 0,
-    выше ГК глин — значение на конце шкалы; пропуск остаётся пропуском."""
+    """Глинистый индекс и четыре модели: на середине шкалы значения считаются вручную (Ларионов: 0,083·(2^1,85 − 1)
+    для молодых отложений, 0,33·(2 − 1) для древних); ниже ГК коллектора — 0, выше ГК глин — значение на конце
+    шкалы; пропуск остаётся пропуском."""
     gr = np.array([40.0, 80.0, 120.0, 20.0, 200.0, np.nan])
     p = PetroParams()
     igr = gamma_index(gr, p)
     assert list(igr[:5]) == [0.0, 0.5, 1.0, 0.0, 1.0] and np.isnan(igr[5])
     half = 0.083 * (2.0 ** 1.85)
-    expected = {"linear": 0.5, "larionov": half - 0.083, "larionov_young": half - 0.083 * 1.7, "stieber": 0.25}
-    formulas = {"linear": lambda i: i, "larionov": lambda i: 0.083 * (2.0 ** (3.7 * i) - 1.0),
-                "larionov_young": lambda i: 0.083 * (2.0 ** (3.7 * i) - 1.7), "stieber": lambda i: i / (3.0 - 2.0 * i)}
+    expected = {"linear": 0.5, "larionov_young": half - 0.083, "larionov_old": 0.33, "stieber": 0.25}
+    formulas = {"linear": lambda i: i, "larionov_young": lambda i: 0.083 * (2.0 ** (3.7 * i) - 1.0),
+                "larionov_old": lambda i: 0.33 * (2.0 ** (2.0 * i) - 1.0), "stieber": lambda i: i / (3.0 - 2.0 * i)}
+    assert set(formulas) == set(VSH_MODELS) and p.vsh_model == "larionov_young"
     for model, formula in formulas.items():
         v = vsh_from_gr(gr, replace(p, vsh_model=model))
         assert v[1] == pytest.approx(expected[model]) and np.isnan(v[5])
         assert np.allclose(v[:5], np.clip(formula(igr[:5]), 0.0, 1.0))
-    assert 0.99 < vsh_from_gr(gr, p)[2] < 1.0                                  # на конце шкалы Ларионов даёт 0,996, а не 1
+    assert 0.99 < vsh_from_gr(gr, p)[2] < 1.0                                  # на конце шкалы Ларионов (молодые) даёт 0,996, а не 1
+    assert vsh_from_gr(gr, replace(p, vsh_model="larionov_old"))[2] == pytest.approx(0.99)
     with pytest.raises(ValueError, match="неизвестная модель глинистости"):
         vsh_from_gr(gr, replace(p, vsh_model="чужая"))
+    with pytest.raises(ValueError, match="неизвестная модель глинистости"):
+        vsh_from_gr(gr, replace(p, vsh_model="larionov"))                       # ключа-«двойника» больше нет
 
 
 def test_porosity_from_density_and_neutron():
@@ -181,7 +186,7 @@ def test_formation_name_and_describe():
     assert formation_name("Ю1 кровля") == "Ю1" and formation_name("Прослой А кровля") == "Прослой А"
     assert formation_name("Ю1 подошва") == "Ю1" and formation_name("Ю1") == "Ю1" and formation_name("кровля") == "кровля"
     text = PetroParams().describe()
-    assert text[0] == "Кгл: ГК 40–120 API, модель «Ларионов, древние породы»" and "Арчи (Rw 0,1 Ом·м, a 1, m 2, n 2)" in text[2]
+    assert text[0] == "Кгл: ГК 40–120 API, модель «Ларионов, молодые отложения»" and "Арчи (Rw 0,1 Ом·м, a 1, m 2, n 2)" in text[2]
     assert text[3] == "Кпр = 100000·Кп эфф^4,5, мД" and text[4] == "Коллектор: Кгл ≤ 0,4, Кп эфф ≥ 0,1, Кв ≤ 0,6"
     other = replace(PetroParams(), phi_from="nphi", phi_shale=0.08).describe()
     assert other[1] == "Кп: по нейтронной; Кп эфф = Кп общ − Кгл·0,08"

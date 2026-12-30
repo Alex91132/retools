@@ -553,9 +553,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ct.add_argument("--order", help="скважины слева направо через запятую")
     p_ct.add_argument("--gr-min", type=float, default=40.0, help="ГК чистого коллектора, API (по умолчанию 40)")
     p_ct.add_argument("--gr-max", type=float, default=120.0, help="ГК глин, API (по умолчанию 120)")
-    p_ct.add_argument("--vsh", choices=tuple(VSH_MODELS), default="larionov",
-                      help="модель глинистости: linear — линейная, larionov — Ларионов, древние породы (по умолчанию), "
-                           "larionov_young — Ларионов, молодые отложения, stieber — Стибера")
+    p_ct.add_argument("--vsh", choices=tuple(VSH_MODELS), default="larionov_young",
+                      help="модель глинистости: linear — линейная, larionov_young — Ларионов, молодые отложения (по умолчанию), "
+                           "larionov_old — Ларионов, древние породы, stieber — Стибера")
     p_ct.add_argument("--phi-from", choices=("rhob", "nphi"), default="rhob", help="пористость: по плотности (по умолчанию) или по нейтронной")
     p_ct.add_argument("--rhoma", type=float, default=2.65, help="плотность скелета, г/см³ (по умолчанию 2,65)")
     p_ct.add_argument("--rhofl", type=float, default=1.0, help="плотность флюида, г/см³ (по умолчанию 1,0)")

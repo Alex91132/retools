@@ -32,9 +32,10 @@ from .correlation.render_mpl import image_bytes, scale_to_mm
 from .correlation.render_plotly import DRAG_GRAB_PX, DRAG_MIN_PX
 from .correlation.render_plotly import drag_from_selection, figure as panel_figure, md_at_depth
 from .correlation.render_plotly import match_figure, pick_from_selection, survey_figure
+from .gis_theory import HINTS, THEORY_PAGE, THEORY_QUERY
 
 SCALE_KINDS = {"TVD (вертикальная)": "tvd", "MD (по стволу)": "md", "АО (абсолютные отметки)": "ao",
-               "по кровле пласта — подвес": "hang", "пропорционально двум кровлям": "prop"}
+               "по отбивке кровли пласта": "hang", "пропорционально двум кровлям": "prop"}
 MATCH_DOMAINS = {"по TVD (вертикали)": "tvd", "по MD (стволу)": "md"}
 # поле PetroParams → ключ виджета; значение по умолчанию — как в PetroParams, чтобы страницу и параметры можно было
 # собрать вне прогона (по переданному состоянию)
@@ -260,8 +261,15 @@ def _load(paths, label: str) -> None:
 
 
 def _roles(wells) -> None:
-    """Какая кривая что показывает. Роли угаданы по названиям; здесь их можно переназначить."""
+    """Какая кривая что показывает. Роли угаданы по названиям; здесь их можно переназначить.
+
+    Ссылки над селекторами ведут в справочник «Методы ГИС» — что измеряет каждый метод, как
+    устроено измерение и что им измеряют; у каждого селектора — короткая подсказка о том же.
+    Ссылки — обычные (не st.page_link): тот требует реестра страниц и падает в тестах.
+    """
     with st.expander("Кривые: какая что показывает"):
+        links = " · ".join(f"[{ROLE_TITLE[r]}](./{THEORY_PAGE}?{THEORY_QUERY}={r})" for r in ROLES)
+        st.markdown(f"Что измеряет каждый метод и что им измеряют — [Справочник методов ГИС](./{THEORY_PAGE}): {links}")
         for w in wells:
             st.markdown(f"**{w.name}**: " + ", ".join(w.label(m) for m in w.curves))
             cols = st.columns(4)
@@ -272,7 +280,7 @@ def _roles(wells) -> None:
                 pick = cols[n % 4].selectbox(
                     f"{ROLE_TITLE[role]} ({ROLE_NAME[role]})", options,
                     index=0 if cur not in options else options.index(cur), key=f"corr_role_{w.name}_{role}",
-                    format_func=lambda m, l=labels: NONE if m == NONE else l[m])
+                    format_func=lambda m, l=labels: NONE if m == NONE else l[m], help=HINTS[role])
                 if pick == NONE:
                     w.roles.pop(role, None)
                 else:
@@ -302,9 +310,9 @@ def _settings(wells, scheme) -> dict:
                                  + [t.marker for s in state.corr_schemes for t in s.tops]))
     if kind in ("hang", "prop") and not markers:
         kind = "tvd"
-        sb.caption("Для подвеса и пропорциональной шкалы нужна хотя бы одна кровля в таблице — пока шкала TVD.")
+        sb.caption("Для шкалы по отбивке и пропорциональной нужна хотя бы одна кровля в таблице — пока шкала TVD.")
     if kind == "hang":
-        scale = DepthScale("hang", marker=sb.selectbox("Кровля, на которую подвешиваем", markers, key="corr_hang"))
+        scale = DepthScale("hang", marker=sb.selectbox("Отбивка, по которой выравниваем", markers, key="corr_hang"))
     elif kind == "prop":
         a = sb.selectbox("Кровля интервала", markers, key="corr_prop_top")
         b = sb.selectbox("Подошва интервала", markers, index=min(1, len(markers) - 1), key="corr_prop_base")
@@ -653,9 +661,10 @@ def _petro_form() -> None:
     c1.number_input("ГК коллектора, API", 0.0, 500.0, 40.0, 5.0, key="corr_p_gr_min", help="Гамма-каротаж чистого песчаника")
     c2.number_input("ГК глин, API", 0.0, 500.0, 120.0, 5.0, key="corr_p_gr_max", help="Гамма-каротаж опорных глин")
     models = list(VSH_MODELS)
-    c3.selectbox("Модель глинистости", models, index=models.index(PetroParams().vsh_model),      # как в CLI: Ларионов
+    c3.selectbox("Модель глинистости", models, index=models.index(PetroParams().vsh_model),      # как в CLI: Ларионов, молодые
                  format_func=lambda k, d=VSH_MODELS: d[k], key="corr_p_vsh",
-                 help="Линейная завышает Кгл в промежуточных значениях; Ларионова и Стибера — стандартные нелинейные связи")
+                 help="Линейная завышает Кгл в промежуточных значениях; Ларионов (молодые — третичные, "
+                      "древние — дотретичные отложения) и Стибера — стандартные нелинейные связи")
     c1, c2, c3 = st.columns(3)
     sources = list(PHI_SOURCES)
     c1.selectbox("Пористость", sources, index=sources.index(PetroParams().phi_from),

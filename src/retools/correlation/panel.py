@@ -37,7 +37,7 @@ class DepthScale:
     """Шкала вертикальной оси.
 
     kind: md — по стволу; tvd — вертикальная; ao — абсолютные отметки (TVDSS);
-    hang — подвес на кровлю пласта marker (кровля на нуле у каждой скважины);
+    hang — по отбивке кровли пласта marker (кровля на нуле у каждой скважины);
     prop — пропорциональная: интервал top–base у каждой скважины растянут на span метров.
     """
     kind: str = "tvd"
@@ -95,14 +95,14 @@ class DepthMap:
     """Шкала глубины одной скважины: MD → экранная глубина d и обратно."""
     well: Well
     scale: DepthScale
-    shift: float = 0.0                            # вычитается из TVD (подвес)
+    shift: float = 0.0                            # вычитается из TVD (шкала по отбивке)
     knots: tuple[float, float] | None = None      # TVD кровли и подошвы интервала (пропорциональная шкала)
     warnings: list[str] = field(default_factory=list)
     _grid: tuple[np.ndarray, np.ndarray] | None = field(default=None, repr=False)
 
     @classmethod
     def build(cls, well: Well, scale: DepthScale, scheme: Scheme | None) -> "DepthMap":
-        """Шкала для скважины; нет данных для подвеса или растяжения — TVD с пояснением."""
+        """Шкала для скважины; нет данных для шкалы по отбивке или растяжения — TVD с пояснением."""
         warnings, shift, knots, kind = [], 0.0, None, scale.kind
         picks = scheme.picks(well.name) if scheme else []
         if kind == "ao" and well.kb is None:
@@ -111,7 +111,7 @@ class DepthMap:
         if kind == "hang":
             hit = [p for p in picks if p.marker == scale.marker]
             if not hit:
-                warnings.append(f"{well.name}: нет кровли «{scale.marker}» — скважина не подвешена, шкала TVD")
+                warnings.append(f"{well.name}: нет отбивки кровли «{scale.marker}» — шкала TVD")
                 kind = "tvd"
             else:
                 shift = float(well.tvd(np.array([hit[0].md]))[0])

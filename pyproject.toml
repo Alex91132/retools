@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "retools"
-version = "0.8.1"
+version = "0.9.0"
 description = "Порт расчётника RE Tools (VBA/Excel) на Python: подбор компоновки ГС/МЗС по РИГИС, расчёт добычи по рейтингу ГТМ, корреляционные схемы скважин"
 requires-python = ">=3.10"
 dependencies = [
@@ -23,10 +23,10 @@ plot = ["plotly", "matplotlib"]
 [tool.setuptools.packages.find]
 where = ["src"]
 
-# Данные пакета: контрольные выгрузки и демо-проект для Streamlit.
+# Данные пакета: контрольные выгрузки, демо-проект для Streamlit и схемы справочника методов ГИС.
 # Раньше лежали в tests/ и после pip install были недоступны.
 [tool.setuptools.package-data]
-retools = ["data/*.json"]
+retools = ["data/*.json", "data/theory/*.svg"]
 
 [tool.pytest.ini_options]
 # Тесты должны проверять код этого репозитория, а не установленный пакет

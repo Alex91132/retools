@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Раскладка схемы без графических библиотек: геометрия колонок, шкалы глубины
-(MD, TVD, АО, подвес, пропорциональная), интервалы «по расстоянию», наложение
+(MD, TVD, АО, по отбивке кровли, пропорциональная), интервалы «по расстоянию», наложение
 вариантов, выбор точки для отбивки."""
 import numpy as np
 import pytest
@@ -62,7 +62,7 @@ def test_depth_scale_tvd_md_ao(demo):
 
 
 def test_hang_scale_puts_marker_at_zero(demo):
-    """Подвес: кровля Ю2 на нуле у всех скважин, выше неё — отрицательные высоты."""
+    """Шкала по отбивке: кровля Ю2 на нуле у всех скважин, выше неё — отрицательные высоты."""
     wells, truth, _ = demo
     p = build_panel(wells, truth, scale=DepthScale("hang", marker="Ю2 кровля"))
     for wf in p.wells:
@@ -88,7 +88,7 @@ def test_scales_fall_back_to_tvd_without_picks(demo):
     wells, _, _ = demo
     p = build_panel(wells, Scheme("пустая"), scale=DepthScale("hang", marker="Х"))
     assert all(wf.dmap.scale.kind == "tvd" for wf in p.wells) and len(p.warnings) == 3
-    assert "не подвешена" in p.warnings[0]
+    assert "нет отбивки кровли" in p.warnings[0]
     one = Scheme("одна", ["А", "Б"], [Top("Демо-101", "А", 2450.0), Top("Демо-101", "Б", 2440.0)])
     q = build_panel(wells, one, scale=DepthScale("prop", top="А", base="Б"))
     assert all("не ниже кровли" in w for w in q.warnings if w.startswith("Демо-101")) and q.warnings[0].startswith("Демо-101")
